@@ -15,7 +15,9 @@
 # Rules kept: nothing is started while an NSW-Home with a window or an emulator is running; only the
 # processes started here are ended, by id; nothing is activated, no key goes anywhere but to
 # NSW-Home's window; the stand-in plays no sound.
-param([string]$Layout = "lichii", [string]$Exe = "", [int]$Wait = 20, [double]$HomeAt = -1)
+# -ExpectEnd: the stand-in stops emulation after drawing (stop=<ms>): passes when NSW-Home then takes the
+# game as ended by itself within 15 s of the reveal.
+param([string]$Layout = "lichii", [string]$Exe = "", [int]$Wait = 20, [double]$HomeAt = -1, [switch]$ExpectEnd)
 
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $Exe) { $Exe = Join-Path $root "build\dev.exe" }
@@ -85,7 +87,9 @@ try {
   }
   if ($revealed) { "REVEALED at $revealed s after the start"; $code = 0 } else { "NOT REVEALED within $Wait s: the launch screen is still up" }
   Start-Sleep 2; "middle of NSW-Home's window on screen: $(Middle $h)"
-  if ($revealed) { Start-Sleep 10; $alive = @($emuPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0
+  if ($revealed -and $ExpectEnd) { $ended = $false; for ($i = 0; $i -lt 130 -and -not $ended; $i++) { Start-Sleep -Milliseconds 100; $ended = LogHas 'close requested|game exited' }
+    "after the stop: NSW-Home took the game as ended=$ended"; if (-not $ended) { $code = 1 } }
+  elseif ($revealed) { Start-Sleep 10; $alive = @($emuPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0
     "12 s after: emulator still running=$alive, NSW-Home took it as ended=$(LogHas 'close requested|game exited')"; if (-not $alive) { $code = 1 } }
 } finally {
   foreach ($p in $emuPids) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$p" -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
