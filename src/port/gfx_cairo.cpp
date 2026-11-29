@@ -63,6 +63,7 @@ bool windowTarget = false;
 HWND window = nullptr;
 uint32_t generation = 1;
 float scale = 1.0f, offX = 0.0f, offY = 0.0f;
+float sideRoom = 0.0f; // see SideRoom
 cairo_matrix_t base, cur; // design space -> pixels; and with the pushed transforms applied
 std::vector<cairo_matrix_t> xformStack;
 std::vector<float> layerOpacity;
@@ -1131,6 +1132,10 @@ float overscan = 1.0f, fitW = 0.0f, fitH = 0.0f; // see SetOverscan
 void Fit(float pw, float ph) {
     fitW = pw;
     fitH = ph;
+    // As on Windows (gfx.cpp): measured without the adjusted screen size, and
+    // left out within 8 units of 16:9.
+    const float room = (pw / (std::min)(pw / W, ph / H) - W) * 0.5f;
+    sideRoom = room < 8.0f ? 0.0f : room;
     scale = (std::min)(pw / W, ph / H) * overscan;
     offX = (pw - W * scale) * 0.5f;
     offY = (ph - H * scale) * 0.5f;
@@ -1564,6 +1569,10 @@ float PixelsPerUnit() {
     return scale;
 }
 
+float SideRoom() {
+    return sideRoom;
+}
+
 // Pictures are decoded when they are first drawn here: nothing to start ahead.
 void Preload(Img&) {}
 
@@ -1614,7 +1623,8 @@ void Exec(const Step& s, const Color* stops) {
         // first: the bars around the page and the pixels its edge runs through.
         const int tw = cairo_image_surface_get_width(cairo_get_target(cr));
         const int th = cairo_image_surface_get_height(cairo_get_target(cr));
-        const double x0 = s.m.x0, y0 = s.m.y0, x1 = s.m.xx * W + s.m.x0, y1 = s.m.yy * H + s.m.y0;
+        // (The page reaches SideRoom() beyond each side on a screen wider than 16:9.)
+        const double x0 = s.m.x0 - s.m.xx * sideRoom, y0 = s.m.y0, x1 = s.m.xx * (W + sideRoom) + s.m.x0, y1 = s.m.yy * H + s.m.y0;
         cairo_identity_matrix(cr);
         cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
         cairo_set_source_rgba(cr, 0, 0, 0, 1);
@@ -1638,7 +1648,7 @@ void Exec(const Step& s, const Color* stops) {
         cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
         cairo_set_matrix(cr, &s.m);
         cairo_new_path(cr);
-        cairo_rectangle(cr, 0, 0, W, H);
+        cairo_rectangle(cr, -sideRoom, 0, W + 2 * sideRoom, H);
         Source(s.c);
         cairo_fill(cr);
         return;

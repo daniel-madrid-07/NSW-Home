@@ -1842,9 +1842,12 @@ void DrawFriendProfile() {
     const friends::Friend f = *fp;
     const FLine line = FriendLine(f, FriendsSharing(pageUser));
     // The header of the user page, with the friend's disc where the user's picture is.
-    DrawFriendDisc(f, 107, 48, 27);
-    Text(L"Perfil de " + FriendNick(f), 150, 28, 900, 46, 28.6f, T.text);
-    HRule(48, 1232, Px(127), T.line);
+    {
+        Shifted corner(ScreenL()); // the screen's left edge, however wide
+        DrawFriendDisc(f, 107, 48, 27);
+        Text(L"Perfil de " + FriendNick(f), 150, 28, 900, 46, 28.6f, T.text);
+    }
+    HRule(48 + ScreenL(), 1232 + SideRoom(), Px(127), T.line);
     VRule(L.divX, Px(147), Px(948), T.sep);
 
     // Left: who it is and what they are doing, laid out as the picture chooser's preview.

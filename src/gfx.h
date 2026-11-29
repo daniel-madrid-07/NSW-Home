@@ -106,6 +106,13 @@ void ToDesign(int px, int py, float& x, float& y);
 // 1920x1080 screen, 2 at 2560x1440, 3 at 3840x2160 (less with the screen size
 // adjusted down). It changes when the window is resized.
 float PixelsPerUnit();
+// A screen wider than 16:9 (21:9, 32:9): how many layout units the screen
+// reaches beyond each side of the 1280-wide space, which stays centred. The
+// page's ground covers it (Begin); a full-width bar or veil is drawn from
+// -SideRoom() to W + SideRoom(), and the mouse reports positions there as
+// below 0 or above W. 0 on a 16:9 screen, on a narrower one (letterboxed
+// above and below as before) and within a few units of 16:9.
+float SideRoom();
 
 void Rect(float x, float y, float w, float h, Color c);
 void RRect(float x, float y, float w, float h, float r, Color c);
