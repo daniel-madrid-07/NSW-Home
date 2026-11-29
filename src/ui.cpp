@@ -767,6 +767,34 @@ void HRule(float x0, float x1, float y, Color c) {
     x0 = Snap(x0);
     Rect(x0, Snap(y), Snap(x1) - x0, Px(1), c);
 }
+// ---- screens wider than 16:9 ----
+// The layout stays a centred 1280-wide space; SideRoom() units of the screen
+// lie beyond each of its sides (0 on a 16:9 screen). What spans the screen
+// (veils, bars, the black of the launch screen) is drawn across all of it,
+// what belongs to a screen corner (the header, the footer, the clock and the
+// users on HOME) is moved out with that corner, and the rest stays centred.
+float ScreenL() {
+    return -SideRoom();
+}
+float ScreenR() {
+    return W + SideRoom();
+}
+void FullRect(float y, float h, Color c) {
+    Rect(ScreenL(), y, ScreenR() - ScreenL(), h, c);
+}
+// Everything drawn while one lives is moved dx across (nothing at all on a
+// 16:9 screen). Clickable areas are not moved by it: those take dx themselves.
+struct Shifted {
+    bool on;
+    explicit Shifted(float dx) : on(dx != 0) {
+        if (on) PushOffset(dx, 0);
+    }
+    ~Shifted() {
+        if (on) PopTransform();
+    }
+    Shifted(const Shifted&) = delete;
+    Shifted& operator=(const Shifted&) = delete;
+};
 // The same standing up, on the pixel column x falls in.
 void VRule(float x, float y0, float y1, Color c) {
     y0 = Snap(y0);
@@ -1125,7 +1153,7 @@ void DrawHints(const std::vector<Hint>& hints, float a, bool clickable) {
     // Places measured on walkthrough.mp4 at 96 s ("Opciones", "Confirmar"): the
     // last wording ends on pixel column 1823, each disc is centred 34.5 px
     // left of its wording's first stroke and 62.5 px right of the wording before.
-    float x = 1215 + Px(2);
+    float x = 1215 + Px(2) + SideRoom(); // (on the screen's right edge, however wide)
     for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
         float tw = TextWidth(it->label, 23.4f);
         float left = x - tw - 33.5f;
@@ -1169,11 +1197,12 @@ void Footer(const std::vector<Hint>& hints, bool line = true) {
         }
         bool crossfade = p < 1 && !SameHints(hints, fadingHints);
         float lineA = line ? ((p < 1 && !fadingLine) ? p : 1.0f) : ((p < 1 && fadingLine) ? 1 - p : 0.0f);
-        if (lineA > 0) HRule(48, 1232, Px(968), alpha(T.line, lineA)); // pixel row 968
+        if (lineA > 0) HRule(48 + ScreenL(), 1232 + SideRoom(), Px(968), alpha(T.line, lineA)); // pixel row 968
         // Player lights and the controller pair, bottom left.
         if (Img* pad = PackIcon(cfg.dark ? L"pad_d" : L"pad_l")) {
-            Image(*pad, 46, 654, 68, 54);
+            Image(*pad, 46 + ScreenL(), 654, 68, 54);
         } else {
+            Shifted corner(ScreenL());
             // Player lights as on the capture: the lit one is another green in each theme.
             for (int i = 0; i < 4; i++)
                 Rect(51, 661 + i * 10.0f, 6, 6, rgb(cfg.dark ? (i == 0 ? 0x82ED0D : 0x616161) : (i == 0 ? 0x12C007 : 0xB4B1B5)));
@@ -1188,13 +1217,14 @@ void Footer(const std::vector<Hint>& hints, bool line = true) {
         shownLine = line;
         return;
     }
-    if (line) Line(30, 647.5f, 1250, 647.5f, T.line, 1);
+    if (line) Line(30 + ScreenL(), 647.5f, 1250 + SideRoom(), 647.5f, T.line, 1);
     // Controller indicator, bottom left: the console shows the controller in
     // use as a small filled figure with its four player lights. Drawn here
     // from the console maker's own description of the variants: a pad when
     // one is connected (lights in a row above it), otherwise the pair of
     // detached controllers (lights in a column beside it).
     {
+        Shifted corner(ScreenL()); // the screen's bottom left corner, however wide
         const Color lit = rgb(0xA8E619), dim = rgb(cfg.dark ? 0x6E6E6E : 0xB9B9B9), ink = T.text, hole = T.bg;
         bool pad = false;
         for (bool on : ConnectedPads()) pad = pad || on;
@@ -1233,7 +1263,7 @@ void Footer(const std::vector<Hint>& hints, bool line = true) {
         }
     }
 
-    float x = 1238;
+    float x = 1238 + SideRoom();
     for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
         float tw = TextWidth(it->label, 21);
         float left = x - tw - 36;
@@ -1250,16 +1280,20 @@ void Header(int icon, const std::wstring& title) {
     Theme T = Th();
     A11yTitle(title);
     if (S2()) {
+        HRule(48 + ScreenL(), 1232 + SideRoom(), Px(127), T.line); // pixel row 127 on every page of the console
+    } else {
+        Line(30 + ScreenL(), 88.5f, 1250 + SideRoom(), 88.5f, T.line, 1);
+    }
+    Shifted corner(ScreenL()); // the title keeps to the screen's left edge, however wide
+    if (S2()) {
         PushScale(1.15f, 98, 50);
         SysIcon(icon, 98, 50, T.text);
         PopTransform();
         Text(title, 123, 28, 900, 46, 28.6f, T.text); // width-matched to the capture's header
-        HRule(48, 1232, Px(127), T.line); // pixel row 127 on every page of the console
         return;
     }
     SysIcon(icon, 76, 46, T.text);
     Text(title, 112, 20, 800, 52, 28, T.text);
-    Line(30, 88.5f, 1250, 88.5f, T.line, 1);
 }
 
 /// ---- cursor ---------------------------------------------------------------
@@ -1768,7 +1802,9 @@ int SysCount() {
 constexpr float kTile = 256;
 // Game row geometry, measured on each console's menu.
 float TileY() { return S2() ? 200.0f : 192.0f; }
-float TileX0() { return S2() ? 106.0f : 100.0f; }
+// (On a screen wider than 16:9 the row starts that much further left, with the
+// users above it, and runs to the screen's right edge: more of it is in view.)
+float TileX0() { return (S2() ? 106.0f : 100.0f) + ScreenL(); }
 float TileGap() { return S2() ? Px(22) : 14.0f; } // second console: tiles 384 px wide, 406 px apart
 // Centre of system button i of the n on screen. On the second console the
 // first of the full bar (larger) stands further apart; values measured on the
@@ -2300,7 +2336,7 @@ void DrawWebSheet() {
     static const float dimIn[] = {0.13f, 0.33f, 0.53f, 0.73f, 0.87f, 0.93f, 1};
     static const float dimOut[] = {1, 0.73f, 0.47f, 0.27f, 0.067f, 0};
     const float dim = (leaving ? Lerp(dimOut, 6, out) : Lerp(dimIn, 7, m)) * (cfg.dark ? 0.484f : 0.336f);
-    if (dim > 0) Rect(0, 0, W, H, rgb(0x000000, dim));
+    if (dim > 0) FullRect(0, H, rgb(0x000000, dim));
     static const float rise[] = {13, 11, 9, 7, 5, 3, 2, 1, 0};
     static const float inkIn[] = {0.17f, 0.31f, 0.46f, 0.58f, 0.70f, 0.80f, 0.89f, 0.95f, 0.98f, 1};
     static const float inkOut[] = {1, 0.94f, 0.78f, 0.54f, 0.28f, 0.07f, 0};
@@ -2308,7 +2344,7 @@ void DrawWebSheet() {
     const float a = leaving ? Lerp(inkOut, 7, out) : Lerp(inkIn, 10, m);
     const float panel = out < 4.5f ? 1.0f : 0.56f;
     if (panel < 1) PushLayer(panel);
-    RRect(0, top, W, 500, 22, T.dialog);
+    RRect(ScreenL(), top, ScreenR() - ScreenL(), 500, 22, T.dialog);
     if (a > 0) {
         if (a < 1) PushLayer(a);
         // Wording 56 px right of the game sheet's (176 against 120), the
@@ -2341,7 +2377,7 @@ void DrawWebSheet() {
             });
         if (a < 1) PopLayer();
     }
-    Rect(0, 646, W, H - 646, T.dialog);
+    FullRect(646, H - 646, T.dialog);
     Footer({{L"B", L"Atrás", Btn::B}, {L"A", L"Confirmar", Btn::A}});
     if (panel < 1) PopLayer();
 }
@@ -2378,17 +2414,23 @@ void DrawWebPage() {
     if (a < 1) PushLayer(a);
     const Color ic = webp.color ? rgb(webp.color) : T.icon;
     A11yTitle(webp.label);
-    float hostRight = s2 ? 1232.0f : 1250.0f;
+    float hostRight = (s2 ? 1232.0f : 1250.0f) + SideRoom();
     if (s2) {
-        PushScale(1.15f, 98, 50);
-        SysIcon(webp.icon, 98, 50, ic);
-        PopTransform();
-        Text(webp.label, 123, 28, 700, 46, 28.6f, T.text);
-        HRule(48, 1232, Px(127), T.line);
+        {
+            Shifted corner(ScreenL());
+            PushScale(1.15f, 98, 50);
+            SysIcon(webp.icon, 98, 50, ic);
+            PopTransform();
+            Text(webp.label, 123, 28, 700, 46, 28.6f, T.text);
+        }
+        HRule(48 + ScreenL(), 1232 + SideRoom(), Px(127), T.line);
     } else {
-        SysIcon(webp.icon, 76, 46, ic);
-        Text(webp.label, 112, 20, 700, 52, 28, T.text);
-        Line(30, 88.5f, 1250, 88.5f, T.line, 1);
+        {
+            Shifted corner(ScreenL());
+            SysIcon(webp.icon, 76, 46, ic);
+            Text(webp.label, 112, 20, 700, 52, 28, T.text);
+        }
+        Line(30 + ScreenL(), 88.5f, 1250 + SideRoom(), 88.5f, T.line, 1);
     }
     // Where the page is, at the right of the header, with the turning mark
     // while it loads.
@@ -3093,7 +3135,7 @@ void DrawHome(float dt) {
     for (int i = 0; i < userCount && i < 8; i++) {
         // Second console (walkthrough.mp4 96 s): pictures 80 px across, 112 px
         // apart, in a ring 6 px wide (74..166 px for the first).
-        float ax = s2 ? 80 + i * Px(112) : 92 + i * 76.0f, ay = s2 ? 76.0f : 62.0f;
+        float ax = (s2 ? 80 + i * Px(112) : 92 + i * 76.0f) + ScreenL(), ay = s2 ? 76.0f : 62.0f;
         if (s2) Circle(ax, ay, Px(46), T.avRing);
         DrawAvatar(i, ax, ay, s2 ? Px(40) : 30.0f);
         FriendsMarkUser(i, ax, ay, s2 ? Px(40) : 30.0f);
@@ -3106,7 +3148,7 @@ void DrawHome(float dt) {
     }
     if (HomePlusShown()) {
         // "Add a user", after the last picture: drawn like the one on the user sheet.
-        float px = (s2 ? 80 + userCount * Px(112) : 92 + userCount * 76.0f) - 6, py = s2 ? 76.0f : 62.0f;
+        float px = (s2 ? 80 + userCount * Px(112) : 92 + userCount * 76.0f) - 6 + ScreenL(), py = s2 ? 76.0f : 62.0f;
         CircleStroke(px, py, 17, T.sub, 1.6f);
         Line(px - 6.5f, py, px + 6.5f, py, T.sub, 2);
         Line(px, py - 6.5f, px, py + 6.5f, T.sub, 2);
@@ -3119,8 +3161,11 @@ void DrawHome(float dt) {
     }
     if (homeRow == 0)
         Text(homeUser < userCount ? PageOf(homeUser) : std::wstring(L"Añadir usuario"),
-             s2 ? 52.0f : 66.0f, s2 ? 116.0f : 100.0f, 500, 34, 20, T.title);
-    DrawStatus();
+             (s2 ? 52.0f : 66.0f) + ScreenL(), s2 ? 116.0f : 100.0f, 500, 34, 20, T.title);
+    {
+        Shifted corner(SideRoom()); // the clock keeps to the screen's right edge
+        DrawStatus();
+    }
 
     // Games
     int count = HomeCount();
@@ -3130,7 +3175,7 @@ void DrawHome(float dt) {
         // At the right end the focused tile rests 104.2 units from the edge
         // (walkthrough.mp4: ring from 1368 px) and the round button 84 (its
         // ring ends at 1709 px); at the left end the tile rests on x0.
-        const float rightEdge = W - (gi < shown ? 104.2f : 84) - kTile;
+        const float rightEdge = ScreenR() - (gi < shown ? 104.2f : 84) - kTile;
         if (homeScroll != rowFx.lastScroll) rowFx.scrollTo = homeScroll; // set from outside
         float selLeft = x0 + gi * step - rowFx.scrollTo;
         if (selLeft < x0) rowFx.scrollTo = gi * step;
@@ -3167,7 +3212,8 @@ void DrawHome(float dt) {
         float target = homeScroll;
         float selLeft = x0 + gi * step - homeScroll;
         if (selLeft < x0) target = gi * step;
-        if (selLeft > W - x0 - kTile) target = x0 + gi * step - (W - x0 - kTile);
+        const float rightEdge = ScreenR() - (x0 - ScreenL()) - kTile; // as far from the right edge as x0 from the left
+        if (selLeft > rightEdge) target = x0 + gi * step - rightEdge;
         if (MouseOwns(&homeScroll)) target = homeScroll;
         Smooth(homeScroll, target, dt);
         if (homeScroll != target) Touch();
@@ -3221,9 +3267,9 @@ void DrawHome(float dt) {
     if (count > 1 && !bare) {
         // The row drags sideways. The focus stays on a tile that is where the
         // row's own scrolling would leave it, between x0 and the right edge.
-        auto rightOf = [=](int i) { return s2 ? W - (i < shown ? 104.2f : 84) - kTile : W - x0 - kTile; };
+        auto rightOf = [=](int i) { return s2 ? ScreenR() - (i < shown ? 104.2f : 84) - kTile : ScreenR() - (x0 - ScreenL()) - kTile; };
         const float most = x0 + (count - 1) * step - rightOf(count - 1);
-        AddScroll(0, tileY - 12, W, kTile + 24, ScrollOf(homeScroll, most, [=](float v) {
+        AddScroll(ScreenL(), tileY - 12, ScreenR() - ScreenL(), kTile + 24, ScrollOf(homeScroll, most, [=](float v) {
             int to = NearestFit(gi, count, [&](int i) {
                 const float left = x0 + i * step - v;
                 return left >= x0 - 0.5f && left <= rightOf(i) + 0.5f;
@@ -3233,7 +3279,7 @@ void DrawHome(float dt) {
     }
     for (int i = 0; i < count; i++) {
         float x = x0 + i * step - homeScroll;
-        if (x > W || x + kTile < 0) continue;
+        if (x > ScreenR() || x + kTile < ScreenL()) continue;
         bool sel = homeRow == 1 && i == gi;
         float sc = 1.0f;
         if (!s2 && i < shown && pressAt >= 0 && games[i].id == pressId) {
@@ -3345,7 +3391,7 @@ void DrawHome(float dt) {
             // the tile will come to rest, and the title rides there with the tile.
             float tw = (std::min)(TextWidth(name, 22.7f), 700.0f), total = tw + 27.3f;
             float rest = x0 + gi * step - rowFx.scrollTo + kTile / 2 - total / 2;
-            float left = (std::max)(24.7f, (std::min)(rest, W - 16.7f - total)) + (rowFx.scrollTo - homeScroll);
+            float left = (std::max)(24.7f + ScreenL(), (std::min)(rest, ScreenR() - 16.7f - total)) + (rowFx.scrollTo - homeScroll);
             if (games[gi].pc) {
                 CardMark(left + Px(0.45f), Px(234.75f)); // body from pixel column 37.5, row 234.75 (94.75 s)
             } else {
@@ -3508,7 +3554,7 @@ void DrawHome(float dt) {
         if (pressAt >= 0) {
             Touch();
             float p = static_cast<float>((now - pressAt - 0.33) / 0.17);
-            if (p > 0) Rect(0, 0, W, H, rgb(0x000000, (std::min)(p, 1.0f)));
+            if (p > 0) FullRect(0, H, rgb(0x000000, (std::min)(p, 1.0f)));
         }
         return;
     }
@@ -3516,7 +3562,7 @@ void DrawHome(float dt) {
     // Behind the user sheet the whole menu, footer included, is darkened.
     float dim = HomeDim();
     if (dim > 0) {
-        Rect(0, 0, W, H, rgb(cfg.dark ? 0x000000 : 0x000006, 0.336f * dim)); // the light theme's veil has a trace of blue, as under a dialog
+        FullRect(0, H, rgb(cfg.dark ? 0x000000 : 0x000006, 0.336f * dim)); // the light theme's veil has a trace of blue, as under a dialog
         Touch();
     }
     if (flow.leaveAt >= 0 && stack.back() != Scr::Who && FramesSince(flow.leaveAt) > (flow.picked ? 24.0f : 8.0f))
@@ -3535,7 +3581,7 @@ void DrawHome(float dt) {
         for (int i = 0; i < shown; i++)
             if (games[i].id == pressId) idx = i;
         if (fr >= 28.5f) {
-            Rect(0, 0, W, H, rgb(0x000000));
+            FullRect(0, H, rgb(0x000000));
             FinishLaunch();
         } else if (fr > 0 && g && idx >= 0) {
             float x = x0 + idx * step - homeScroll;
@@ -3573,7 +3619,7 @@ void DrawHome(float dt) {
                 copy(1 - (1 - inside) / (1 - outside));
                 PopClip();
             }
-            if (fr > 17) Rect(0, 0, W, H, rgb(0x000000, 1 - powf((std::max)(0.0f, 1 - (fr - 17) / 12), 1 / 2.2f)));
+            if (fr > 17) FullRect(0, H, rgb(0x000000, 1 - powf((std::max)(0.0f, 1 - (fr - 17) / 12), 1 / 2.2f)));
         }
     }
 
@@ -3611,7 +3657,7 @@ void DrawHome(float dt) {
             flow.homeAt = -1;
         } else {
             static const float cover[] = {0.44f, 0.30f, 0.22f, 0.17f, 0.11f, 0.08f, 0.05f, 0.03f, 0.01f, 0.0f};
-            Rect(0, 0, W, H, rgb(0x000000, Lerp(cover, 10, fr)));
+            FullRect(0, H, rgb(0x000000, Lerp(cover, 10, fr)));
             Touch();
         }
     }
@@ -3701,11 +3747,22 @@ constexpr int kAllCols = 6;
 struct AllLay {
     float tile, gap, x0, y0, top, bottom;
 };
+// Columns the screen has room for beyond the console's six: on a screen wider
+// than 16:9 as many more as fit in the room beside the 1280-wide space (the
+// grid keeps its middle and at least its margins).
+int AllExtraCols() {
+    const float step = S2() ? 158.67f + 10.67f : 176.0f + 20.0f;
+    return static_cast<int>(2 * SideRoom() / step);
+}
+int AllCols() {
+    return kAllCols + AllExtraCols();
+}
 // Second console, measured on walkthrough.mp4 (102.2 s): tiles 238 px every
 // 254 px from x 254; the first row starts at y 196 px under a one-line label.
 AllLay AL() {
-    if (S2()) return {158.67f, 10.67f, 169.33f, 130.67f, 75, 632};
-    return {176, 20, 62, 118, 89, 630};
+    AllLay l = S2() ? AllLay{158.67f, 10.67f, 169.33f, 130.67f, 75, 632} : AllLay{176, 20, 62, 118, 89, 630};
+    if (const int extra = AllExtraCols()) l.x0 -= extra * (l.tile + l.gap) / 2;
+    return l;
 }
 constexpr float kAllClip = 646; // the grid is drawn down to here, under the footer's line
 
@@ -3738,7 +3795,8 @@ void DrawAll(float dt) {
     const bool s2 = S2();
     int n = static_cast<int>(games.size());
     if (allSel >= n) allSel = (std::max)(0, n - 1);
-    int row = allSel / kAllCols;
+    const int cols = AllCols();
+    int row = allSel / cols;
     float step = AL().tile + AL().gap;
     if (s2) {
         // Measured (101.5-103.4 s): going down, a row whose top would lie
@@ -3783,21 +3841,22 @@ void DrawAll(float dt) {
 
     // Dragged, the focus keeps to a row whose top is where the grid's own
     // scrolling lets a row stand (between y0 and 344, or the bottom edge).
-    const int allRows = (n + kAllCols - 1) / kAllCols;
+    const int allRows = (n + cols - 1) / cols;
     const float rowMax = s2 ? 344.0f : AL().bottom - AL().tile;
     const int allDrag = !settled ? -1 :
-        AddScroll(0, AL().top, W, kAllClip - AL().top, ScrollOf(allScroll, AL().y0 + (allRows - 1) * step - rowMax, [=](float v) {
-            int r = NearestFit(allSel / kAllCols, allRows, [&](int i) {
+        AddScroll(ScreenL(), AL().top, ScreenR() - ScreenL(), kAllClip - AL().top, ScrollOf(allScroll, AL().y0 + (allRows - 1) * step - rowMax, [=](float v) {
+            int r = NearestFit(allSel / cols, allRows, [&](int i) {
                 const float top = AL().y0 + i * step - v;
                 return top >= AL().y0 - 0.5f && top <= rowMax + 0.5f;
             });
-            if (r >= 0) allSel = (std::min)(n - 1, r * kAllCols + allSel % kAllCols);
+            if (r >= 0) allSel = (std::min)(n - 1, r * cols + allSel % cols);
         }));
-    PushClip(0, AL().top, W, kAllClip - AL().top);
+    PushClip(ScreenL(), AL().top, ScreenR() - ScreenL(), kAllClip - AL().top);
     if (tilesIn < 1) PushLayer(tilesIn);
-    if (s2) Text(L"Usados recientemente", 772.67f, 88 - allScroll, 400, 30, 19.45f, T.sub, Right); // 300 px wide at 102.2 s
+    // (Right-aligned over the last column, which extra columns move out.)
+    if (s2) Text(L"Usados recientemente", 772.67f + AllExtraCols() * step / 2, 88 - allScroll, 400, 30, 19.45f, T.sub, Right); // 300 px wide at 102.2 s
     for (int i = 0; i < n; i++) {
-        float x = AL().x0 + (i % kAllCols) * step, y = AL().y0 + (i / kAllCols) * step - allScroll;
+        float x = AL().x0 + (i % cols) * step, y = AL().y0 + (i / cols) * step - allScroll;
         if (y > 660 || y + AL().tile < 60) continue;
         // A black rim separates the focused tile from its outline (4 px wide, 102.2 s).
         if (i == allSel && s2 && settled) RRect(x - Px(4), y - Px(4), AL().tile + Px(8), AL().tile + Px(8), 7, rgb(0x000000));
@@ -3809,7 +3868,7 @@ void DrawAll(float dt) {
             // old outline fades on its own tile, not where it was on the
             // screen, where the glide has brought another one.)
             if (s2) {
-                CursorItem(&allScroll, i, 0, AL().top, W, 646 - AL().top);
+                CursorItem(&allScroll, i, ScreenL(), AL().top, ScreenR() - ScreenL(), 646 - AL().top);
                 Cursor(x - Px(7), y - Px(7), AL().tile + Px(14), AL().tile + Px(14), 9);
             }
             else Cursor(x - 7, y - 7, AL().tile + 14, AL().tile + 14, 3.0f);
@@ -3826,17 +3885,20 @@ void DrawAll(float dt) {
     PopClip();
     if (s2) {
         // Tab strip instead of a title, and the name in a balloon by the tile.
-        Text(L"Programas", 384, 24, 224, 40, 21, T.accent, Center);
-        Rect(384, Px(88), 224, Px(4), T.accent); // pixel rows 88 to 91
-        HRule(48, 1232, Px(111), T.line);        // pixel row 111
-        int rows = (n + kAllCols - 1) / kAllCols;
+        // (Kept over the grid's first columns when extra ones widen it.)
+        const float tabX = 384 - AllExtraCols() * (AL().tile + AL().gap) / 2;
+        Text(L"Programas", tabX, 24, 224, 40, 21, T.accent, Center);
+        Rect(tabX, Px(88), 224, Px(4), T.accent); // pixel rows 88 to 91
+        HRule(48 + ScreenL(), 1232 + SideRoom(), Px(111), T.line);        // pixel row 111
+        int rows = (n + cols - 1) / cols;
         float content = AL().y0 + rows * step, view = 646 - AL().top;
         if (content > view + 20) {
             float track = 357, len = (std::max)(30.0f, track * view / content);
             float maxScroll = (std::max)(1.0f, AL().y0 + (rows - 1) * step - 344);
-            RRect(1254, 82 + (std::min)(1.0f, allScroll / maxScroll) * (track - len), 4, len, 2,
+            const float barX = 1254 + SideRoom(); // at the screen's right edge, clear of extra columns
+            RRect(barX, 82 + (std::min)(1.0f, allScroll / maxScroll) * (track - len), 4, len, 2,
                   cfg.dark ? rgb(0x5A5A5A) : rgb(0xC6C2C7));
-            AddScrollBar(allDrag, 1254, 82, track, len, maxScroll);
+            AddScrollBar(allDrag, barX, 82, track, len, maxScroll);
         }
         if (n > 0 && settled) {
             // Measured (102.2 s): the balloon is 85 px tall and starts 44 px
@@ -3844,11 +3906,11 @@ void DrawAll(float dt) {
             // pointer over the tile's middle. In the top row there is no room,
             // and it hangs 29 px under the tile instead. It moves with the tile
             // while the grid glides and jumps, without any fade, on a move.
-            float tx = AL().x0 + (allSel % kAllCols) * step;
-            float ty = AL().y0 + (allSel / kAllCols) * step - allScroll;
+            float tx = AL().x0 + (allSel % cols) * step;
+            float ty = AL().y0 + (allSel / cols) * step - allScroll;
             // (Its edge is one pixel wide: rows 335 and 420 over a tile at 450.)
             float tw = (std::min)(TextWidth(games[allSel].name, 22.3f), 620.0f), bw = Snap(tw + 93.33f), bh = Px(86);
-            float bx = Snap((std::max)(40.0f, (std::min)(tx - 29.33f, W - 40 - bw)));
+            float bx = Snap((std::max)(40.0f + ScreenL(), (std::min)(tx - 29.33f, ScreenR() - 40 - bw)));
             bool above = ty - 76.67f >= AL().top + 4;
             float by = Snap(above ? ty - 76.67f : ty + AL().tile + 19.33f);
             float cx = tx + AL().tile / 2;
@@ -3857,7 +3919,7 @@ void DrawAll(float dt) {
             // balloon is placed between the bar and the focus fill as the dark one is,
             // with the light scroll bar's grey for its edge.
             Color ground = cfg.dark ? rgb(0x373737) : rgb(0xE8E5E9);
-            PushClip(0, AL().top, W, 646 - AL().top);
+            PushClip(ScreenL(), AL().top, ScreenR() - ScreenL(), 646 - AL().top);
             RRect(bx, by, bw, bh, 14, ground);
             RRectStroke(bx + Px(0.5f), by + Px(0.5f), bw - Px(1), bh - Px(1), 13.5f, cfg.dark ? rgb(0x5A5A5A) : rgb(0xC6C2C7),
                         Px(1));
@@ -3873,9 +3935,9 @@ void DrawAll(float dt) {
             PopClip();
         }
     } else {
-        Rect(0, 0, W, 88, T.bg);
+        FullRect(0, 88, T.bg);
         Header(8, L"Todos los programas");
-        if (n > 0) Text(games[allSel].name, 560, 20, 660, 52, 22, T.title, Right);
+        if (n > 0) Text(games[allSel].name, 560 + SideRoom(), 20, 660, 52, 22, T.title, Right);
     }
     if (!settled) Footer({});
     else Footer({{L"Y", L"Carpeta de juegos", Btn::Y}, {L"+", L"Opciones", Btn::Plus}, {L"B", L"Atrás", Btn::B},
@@ -3884,6 +3946,7 @@ void DrawAll(float dt) {
 
 void AllButton(Btn b) {
     int n = static_cast<int>(games.size());
+    const int cols = AllCols();
     auto go = [&](int d) {
         int v = allSel + d;
         bool blocked = v < 0 || v >= n;
@@ -3898,8 +3961,8 @@ void AllButton(Btn b) {
     switch (b) {
     case Btn::Left: go(-1); break;
     case Btn::Right: go(1); break;
-    case Btn::Up: go(-kAllCols); break;
-    case Btn::Down: go(kAllCols); break;
+    case Btn::Up: go(-cols); break;
+    case Btn::Down: go(cols); break;
     case Btn::A:
         if (n > 0) {
             std::string id = games[allSel].id;
@@ -4178,7 +4241,7 @@ void DrawPicker() {
     const int vis = (std::min)(n, kPickRows);
     float a = (std::min)(1.0f, (static_cast<float>(now - picker.at) + kFrame) / 0.1f);
     if (a < 1) Touch();
-    Rect(0, 0, W, H, rgb(0x000000, 0.6f * a));
+    FullRect(0, H, rgb(0x000000, 0.6f * a));
     const float rowH = 60, titleH = picker.title.empty() ? 0.0f : 62.0f;
     const float bw = 560, bh = titleH + vis * rowH + 16, bx = (W - bw) / 2, by = (H - bh) / 2;
     if (picker.sel < picker.first) picker.first = picker.sel;
@@ -5112,7 +5175,7 @@ void DrawOptionsPanel(ListPage& p, float dt) {
         hits.clear();
     }
     if (in * out <= 0) return;
-    Rect(0, 0, W, H, rgb(cfg.dark ? 0x02000C : 0x000006, (cfg.dark ? 0.52f : 0.336f) * in * outDim));
+    FullRect(0, H, rgb(cfg.dark ? 0x02000C : 0x000006, (cfg.dark ? 0.52f : 0.336f) * in * outDim));
     const float px = 90.67f, pw = 1098.67f;
     Rect(px, 0, pw, H, alpha(cfg.dark ? rgb(0x2E2E2E) : rgb(0xE0DDE1), ground * out));
     Color lines = cfg.dark ? rgb(0x666666) : rgb(0x979498);
@@ -5144,10 +5207,12 @@ void DrawOptionsPanel(ListPage& p, float dt) {
         RRect(164.67f, 660, 19, 42, 8, T.text);
     }
     size_t firstHit = hits.size();
-    PushOffset(-89.33f, 0);
+    // (DrawHints keeps to the screen's right edge; the panel stays centred.)
+    const float inset = 89.33f + SideRoom();
+    PushOffset(-inset, 0);
     DrawHints({{L"B", L"Atrás", Btn::B}, {L"A", L"Confirmar", Btn::A}}, 1, true);
     PopTransform();
-    for (size_t i = firstHit; i < hits.size(); i++) hits[i].x -= 89.33f;
+    for (size_t i = firstHit; i < hits.size(); i++) hits[i].x -= inset;
     if (!whole) PopLayer();
     if (picker.open) {
         hits.clear(); // the list of choices blocks the page under it
@@ -5839,10 +5904,10 @@ ScBox ScFrame(const std::wstring& title, float w, float h, const std::wstring& h
     }
     const float a = (std::min)(1.0f, (static_cast<float>(now - sc.at) + kFrame) / 0.1f);
     if (a < 1) Touch();
-    Rect(0, 0, W, H, rgb(0x000000, 0.6f * a));
+    FullRect(0, H, rgb(0x000000, 0.6f * a));
     const float titleH = 62, hintH = hint.empty() ? 16.0f : 52.0f;
     const float bh = titleH + h + hintH, bx = (W - w) / 2, by = (H - bh) / 2;
-    AddHit(0, 0, W, H, [] { OnButtonImpl(Btn::B); });
+    AddHit(ScreenL(), 0, ScreenR() - ScreenL(), H, [] { OnButtonImpl(Btn::B); });
     AddHit(bx, by, w, bh, [] {});
     PushLayer(a);
     RRect(bx, by, w, bh, S2() ? 8.0f : 5.0f, T.dialog);
@@ -8317,7 +8382,7 @@ void SleepPress(int code) {
 }
 
 void DrawSleep() {
-    Rect(0, 0, W, H, rgb(0x000000));
+    FullRect(0, H, rgb(0x000000));
     if (wakeCount <= 0 || now - wakeAt >= 3) {
         wakeCount = 0;
         return;
@@ -8423,7 +8488,7 @@ void PcFrame(float dt) {
         pcDim = target > pcDim ? (std::min)(target, pcDim + dt / 0.7f) : (std::max)(target, pcDim - dt / 0.2f);
         Touch();
     }
-    if (pcDim > 0) Rect(0, 0, W, H, rgb(0x000000, pcDim));
+    if (pcDim > 0) FullRect(0, H, rgb(0x000000, pcDim));
 }
 
 // At start: the saved picture size, the library cache, the password.
@@ -9475,7 +9540,7 @@ void DrawRemap() {
     if (u.debugRelease > 0 && --u.debugRelease == 0) pads::DebugHold(0, pads::State());
     Footer({{L"B", L"Cancelar", Btn::B}});
     hits.clear(); // the box blocks the page under it
-    Rect(0, 0, W, H, rgb(0x000000, 0.6f));
+    FullRect(0, H, rgb(0x000000, 0.6f));
     const float bw = 620, bh = 196, bx = (W - bw) / 2, by = 230;
     AddHit(bx, by + 144, bw, 44, [] { OnButtonImpl(Btn::B); });
     RRect(bx, by, bw, bh, S2() ? 8.0f : 5.0f, T.dialog);
@@ -13024,7 +13089,7 @@ void DrawAlbumRail() {
         }
     });
     if (!albMenu) return;
-    AddHit(0, 0, W, H, [] { OnButtonImpl(Btn::B); }); // a click beside the menu closes it
+    AddHit(ScreenL(), 0, ScreenR() - ScreenL(), H, [] { OnButtonImpl(Btn::B); }); // a click beside the menu closes it
     RRect(Px(229), Px(386), Px(604), Px(232), Px(22), T.dialog);
     RRectStroke(Px(229.5f), Px(386.5f), Px(603), Px(231), Px(22), alpha(T.line, 0.55f), Px(1));
     static const wchar_t* const names[2] = {L"Por novedad", L"Por antigüedad"};
@@ -13185,8 +13250,10 @@ void DrawAlbumS2() {
         float len = (std::max)(20.0f, track * view / content);
         float pos = (std::min)(1.0f, shotScroll / (content - view));
         // (On pixel columns 1885 to 1890.)
-        RRect(Px(1885), Snap(track0 + (track - len) * pos), Px(6), Snap(len), 2, alpha(cfg.dark ? rgb(0x5A5A5A) : rgb(0xC6C2C7), cells));
-        AddScrollBar(albDrag, Px(1885), track0, track, len, content - view);
+        // (At the screen's right edge, however wide.)
+        const float barX = Px(1885) + SideRoom();
+        RRect(barX, Snap(track0 + (track - len) * pos), Px(6), Snap(len), 2, alpha(cfg.dark ? rgb(0x5A5A5A) : rgb(0xC6C2C7), cells));
+        AddScrollBar(albDrag, barX, track0, track, len, content - view);
     }
 
     Header(3, L"Álbum");
@@ -13200,7 +13267,7 @@ void DrawAlbumS2() {
     // shows: newest first, every screenshot the emulators have saved.
     wchar_t count[64];
     swprintf_s(count, L"Todas las capturas (%d)", n);
-    const float size = 19.8f, right = 1198.0f + Px(2); // the wording ends on pixel column 1796
+    const float size = 19.8f, right = 1198.0f + Px(2) + SideRoom(); // the wording ends on pixel column 1796 (at the screen's right edge)
     float cw = TextWidth(count, size), sw = TextWidth(AlbSortName(), size);
     Text(count, right - cw, 30, cw + 8, 40, size, T.sub);
     Rect(Snap(right - cw - 12.0f), Px(58), Px(2), Px(37), T.sub); // 2 px wide, rows 58 to 94
@@ -13304,23 +13371,33 @@ void AlbumButton(Btn b) {
 // a caption over its foot names the game and the moment (as far as the file's
 // name says) and what the buttons do, and goes away after three quiet seconds.
 void DrawViewer() {
-    Rect(0, 0, W, H, rgb(0x000000));
+    FullRect(0, H, rgb(0x000000));
     const int n = static_cast<int>(shots.size());
     if (shotSel >= n) return;
-    Image(shots[shotSel], 0, 0, W, H);
-    AddHit(0, 0, W, H, [] { OnButtonImpl(Btn::B); });
+    float iw = 0, ih = 0;
+    if (SideRoom() > 0 && ImageSize(shots[shotSel], iw, ih) && iw > 0 && ih > 0) {
+        // A screen wider than 16:9: the picture as large as the whole screen
+        // takes it in its own shape, centred (a 16:9 one gets black sides, a
+        // 21:9 one fills a 21:9 screen).
+        float w = H * iw / ih, h = H;
+        if (w > ScreenR() - ScreenL()) w = ScreenR() - ScreenL(), h = w * ih / iw;
+        Image(shots[shotSel], (W - w) / 2, (H - h) / 2, w, h);
+    } else {
+        Image(shots[shotSel], 0, 0, W, H);
+    }
+    AddHit(ScreenL(), 0, ScreenR() - ScreenL(), H, [] { OnButtonImpl(Btn::B); });
     const float age = static_cast<float>(now - viewerAt);
     const float a = age < 3.0f ? 1.0f : (std::max)(0.0f, 1.0f - (age - 3.0f) / 0.3f);
     if (a <= 0) return;
     if (age < 3.4f) Touch();
     const Color ink = rgb(0xFFFFFF, a);
-    Rect(0, 660, W, 60, rgb(0x000000, 0.62f * a));
+    FullRect(660, 60, rgb(0x000000, 0.62f * a));
     Game* g = shotSel < static_cast<int>(shotTag.size()) ? ShotGame(shotSel) : nullptr;
     std::wstring what = shotSel < static_cast<int>(shotTag.size()) ? ShotLabel(shotSel) : std::wstring();
     if (g) what = g->name + L"   ·   " + what;
     wchar_t pos[32];
     swprintf_s(pos, L"%d/%d   ", shotSel + 1, n);
-    Text(pos + what, 48, 660, 620, 60, 19.8f, ink);
+    Text(pos + what, 48 + ScreenL(), 660, 620, 60, 19.8f, ink);
     // Deleting is only offered for NSW-Home's own files.
     const bool own = shotSel < static_cast<int>(shotTag.size()) && !shotTag[shotSel].empty();
     struct VHint {
@@ -13331,7 +13408,7 @@ void DrawViewer() {
     };
     const VHint hints[3] = {{0xE0E1, L"B", L"Atrás", Btn::B}, {0xE0E3, L"Y", L"Mostrar en la carpeta", Btn::Y},
                             {0xE0E2, L"X", L"Borrar", Btn::X}};
-    float x = 1232;
+    float x = 1232 + SideRoom();
     for (int i = 0; i < (own ? 3 : 2); i++) {
         const float tw = TextWidth(hints[i].label, 19.8f), left = x - tw - 30;
         Text(hints[i].label, x - tw, 660, tw + 4, 60, 19.8f, ink);
@@ -13577,8 +13654,8 @@ void DrawPadsOrder() {
     Theme T = Th();
     // (The light theme is in no capture: its bands take the bar's colour.)
     const Color band = cfg.dark ? rgb(0x070713) : T.panel, panel = T.dialog;
-    Rect(0, 0, W, H, band);
-    Rect(0, Px(244), W, Px(968 - 244), panel);
+    FullRect(0, H, band);
+    FullRect(Px(244), Px(968 - 244), panel);
     // The console's pictures of how a pad can be held, from the owner's capture
     // when the local pack has them (tools\pack_pads.py: pixels 500-1419, 20-225).
     if (cfg.identical && cfg.dark)
@@ -14744,9 +14821,12 @@ void UserHeader(int user, const std::wstring& title) {
         return;
     }
     if (user >= 0) {
-        DrawAvatar(user, 107, 48, 27);
-        Text(title, 150, 28, 900, 46, 28.6f, T.text);
-        HRule(48, 1232, Px(127), T.line);
+        {
+            Shifted corner(ScreenL()); // the screen's left edge, however wide
+            DrawAvatar(user, 107, 48, 27);
+            Text(title, 150, 28, 900, 46, 28.6f, T.text);
+        }
+        HRule(48 + ScreenL(), 1232 + SideRoom(), Px(127), T.line);
     } else {
         Header(7, title);
     }
@@ -15752,7 +15832,7 @@ void DrawWho() {
         if (m < 10 || leaving) Touch();
 
         if (panel < 1) PushLayer(panel);
-        RRect(0, top, W, 500, 22, T.dialog); // the ground of a dialog, not the bar's
+        RRect(ScreenL(), top, ScreenR() - ScreenL(), 500, 22, T.dialog); // the ground of a dialog, not the bar's
         if (a > 0) {
             if (a < 1) PushLayer(a);
             // Pixel-measured at rest (anim.mkv 278.3 s, walkthrough2 21.4 s):
@@ -15792,7 +15872,7 @@ void DrawWho() {
             if (a < 1) PopLayer();
         }
         // The sheet reaches the foot of the screen and carries its own footer.
-        Rect(0, 646, W, H - 646, T.dialog);
+        FullRect(646, H - 646, T.dialog);
         Footer({{L"B", L"Atrás", Btn::B}, {L"A", L"Confirmar", Btn::A}});
         if (panel < 1) PopLayer();
         return;
@@ -15870,8 +15950,9 @@ double launchOutAt = -1; // the game is ready: the loading mark fades out
 void DrawLaunch() {
     // Nothing but black and a small busy mark in the corner, as on the
     // console. B cancels and Y shows the emulator, without any on-screen hint.
-    Rect(0, 0, W, H, rgb(0x000000));
+    FullRect(0, H, rgb(0x000000));
     float a = (std::min)(1.0f, static_cast<float>(now - launchAt) / 0.3f);
+    Shifted corner(SideRoom()); // the mark keeps to the screen's corner, however wide
     if (S2() && PackIcon(L"launch_00")) {
         // The owner's own loading mark, cut by tools\pack_game.py. Timed on w5
         // from the first black frame (19.567 s), in frames:
@@ -15935,7 +16016,7 @@ bool DebugGame(const std::wstring& name) {
         for (size_t i = 0; games.size() < 13; i++) games.push_back(games[i % have]);
         if (name == L"last") {
             gi = HomeCount() - 1;
-            homeScroll = TileX0() + gi * (kTile + TileGap()) - (W - 84 - kTile);
+            homeScroll = TileX0() + gi * (kTile + TileGap()) - (ScreenR() - 84 - kTile);
         }
         return true;
     }
@@ -16062,7 +16143,7 @@ DlgLook DL() {
 Surface DrawDim(float q) {
     DlgLook L = DL();
     float keep = powf(1 - (1 - powf(L.dimKeep, 2.4f)) * Unit(q), 1 / 2.4f);
-    Rect(0, 0, W, H, alpha(L.dim, 1 - keep));
+    FullRect(0, H, alpha(L.dim, 1 - keep));
     return {(cfg.dark ? 0.12f : 0.20f) * keep, (cfg.dark ? 0.80f : 0.87f) * keep};
 }
 
@@ -16208,7 +16289,7 @@ void DrawDialogClassic(float dt) {
     float w = 770.0f, btnH = 72.0f;
     float msgH = 96.0f + lines * 36.0f, h = msgH + btnH;
     float x = (W - w) / 2, y = (H - h) / 2;
-    Rect(0, 0, W, H, rgb(0x000000, 0.6f * dlg.anim));
+    FullRect(0, H, rgb(0x000000, 0.6f * dlg.anim));
     PushScale(0.94f + 0.06f * dlg.anim, W / 2, H / 2);
     RRect(x, y, w, h, 5.0f, alpha(T.dialog, dlg.anim));
     TextWrap(dlg.msg, x + 50, y + 48, w - 100, msgH - 48, 24, alpha(T.text, dlg.anim), Center);
@@ -16919,7 +17000,7 @@ void DrawEntry() {
     const float extra = entry.sub.empty() ? 0.0f : 30.0f; // a game's second line
     const bool osk = OskShown();
     float w = 770, h = 250 + extra + (osk ? OskHeight(50, 6) + 12 : 0.0f), x = (W - w) / 2, y = (H - h) / 2;
-    Rect(0, 0, W, H, rgb(0x000000, 0.6f));
+    FullRect(0, H, rgb(0x000000, 0.6f));
     RRect(x, y, w, h, 5, T.dialog);
     Text(entry.title, x + 50, y + 26, w - 100, 40, 22, T.sub);
     if (!entry.sub.empty()) Text(entry.sub, x + 50, y + 26 + extra, w - 100, 40, 19, T.sub);
@@ -18780,10 +18861,10 @@ void Draw(double t, float dt) {
     WebFrame();
     if (trans.on) {
         Touch();
-        if (cover > 0) Rect(0, 0, W, 645, alpha(T.bg, cover));
+        if (cover > 0) FullRect(0, 645, alpha(T.bg, cover));
     }
     if (fade > 0) {
-        Rect(0, 0, W, H, alpha(stack.back() == Scr::Launch || stack.back() == Scr::Viewer ? rgb(0x000000) : T.bg, fade));
+        FullRect(0, H, alpha(stack.back() == Scr::Launch || stack.back() == Scr::Viewer ? rgb(0x000000) : T.bg, fade));
         fade = (std::max)(0.0f, fade - dt / (S2() ? 0.10f : 0.16f));
         Touch();
     }
@@ -18798,7 +18879,7 @@ void Draw(double t, float dt) {
         entry.Plain();
     }
     if (debugNotice) { // (the real one is a window of its own over the game: see RequestCapture)
-        PushOffset(24, 24);
+        PushOffset(24 + ScreenL(), 24); // in the screen's corner, however wide
         DrawNotice(debugNotice == 1);
         PopTransform();
     }

@@ -243,11 +243,21 @@ void SetTextScale(float factor) {
     SetTextEmbolden(embolden); // drops the laid-out text, which was built at the old scale
 }
 
-static float overscan = 1.0f, fitW = 0.0f, fitH = 0.0f;
+static float overscan = 1.0f, fitW = 0.0f, fitH = 0.0f, sideRoom = 0.0f;
+
+// Layout units beyond each side of the 1280-wide space on a screen wider than
+// 16:9 (see SideRoom). The adjusted screen size shrinks the whole picture, this
+// room included, so it is measured without it. Under 8 units (a window a few
+// pixels off 16:9) it is left out: the layout then stays exactly as it was.
+static float SideRoomFor(float pw, float ph) {
+    const float room = (pw / (std::min)(pw / W, ph / H) - W) * 0.5f;
+    return room < 8.0f ? 0.0f : room;
+}
 
 static void Fit(float pw, float ph) {
     fitW = pw;
     fitH = ph;
+    sideRoom = SideRoomFor(pw, ph);
     scale = (std::min)(pw / W, ph / H) * overscan;
     offX = (pw - W * scale) * 0.5f;
     offY = (ph - H * scale) * 0.5f;
@@ -380,7 +390,7 @@ void Begin(Color clear) {
     rt->Clear(D2D1::ColorF(0, 0, 0));
     rt->SetTransform(ViewBase());
     xformStack.clear();
-    Rect(0, 0, W, H, clear);
+    Rect(-sideRoom, 0, W + 2 * sideRoom, H, clear);
 }
 
 bool End() {
@@ -403,6 +413,10 @@ void ToDesign(int px, int py, float& x, float& y) {
 
 float PixelsPerUnit() {
     return scale;
+}
+
+float SideRoom() {
+    return sideRoom;
 }
 
 // The menu's colours as the accessibility setting wants them shown.

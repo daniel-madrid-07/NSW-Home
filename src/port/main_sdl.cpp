@@ -1405,6 +1405,13 @@ static void RunStep(std::wstring what) {
         ui::OnMouse(x, y, false);
         ui::OnMouse(x, y, true);
         ui::OnMouseUp(x, y);
+    } else if (swscanf_s(what.c_str(), L"PCLICK:%f:%f", &x, &y) == 2) {
+        // The same at a pixel of the picture, taken to the layout as a real
+        // pointer is (through the letterboxing and a wider screen's side room).
+        gfx::ToDesign(static_cast<int>(x), static_cast<int>(y), x, y);
+        ui::OnMouse(x, y, false);
+        ui::OnMouse(x, y, true);
+        ui::OnMouseUp(x, y);
     } else if (swscanf_s(what.c_str(), L"WHEEL:%f", &d) == 1) {
         ui::OnWheel(d);
     } else if (what == L"HOME") {
@@ -1430,7 +1437,8 @@ static void RunStep(std::wstring what) {
 // and ESC while a text box is open (see RunStep).
 // A direction followed by '+' (LEFT+@24) arrives as a repeat of a held key.
 // Mouse steps (layout units): MDOWN:x:y MMOVE:x:y MUP:x:y MCLICK:x:y WHEEL:d and
-// MDRAG:x0:y0:x1:y1:n[:hold], as documented at RunShotSeq in main.cpp.
+// MDRAG:x0:y0:x1:y1:n[:hold], and PCLICK:px:py (a pixel of the picture), as
+// documented at RunShotSeq in main.cpp.
 static int RunShotSeq(const std::wstring& screen, const std::wstring& dir, int frames, const std::wstring& script) {
     std::vector<ScriptStep> steps = ParseScript(script);
     if (steps.empty()) steps.push_back({0, L"A"});

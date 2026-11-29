@@ -3809,6 +3809,13 @@ static void RunStep(std::wstring what) {
         ui::OnMouse(x, y, false);
         ui::OnMouse(x, y, true);
         ui::OnMouseUp(x, y);
+    } else if (swscanf_s(what.c_str(), L"PCLICK:%f:%f", &x, &y) == 2) {
+        // The same at a pixel of the picture, taken to the layout as a real
+        // pointer is (through the letterboxing and a wider screen's side room).
+        gfx::ToDesign(static_cast<int>(x), static_cast<int>(y), x, y);
+        ui::OnMouse(x, y, false);
+        ui::OnMouse(x, y, true);
+        ui::OnMouseUp(x, y);
     } else if (swscanf_s(what.c_str(), L"WHEEL:%f", &d) == 1) {
         ui::OnWheel(d);
     } else if (what == L"HOME") {
@@ -3846,6 +3853,7 @@ static void RunStep(std::wstring what) {
 // Mouse steps, at positions in the 1280x720 layout's units (fractions allowed):
 //   MDOWN:x:y  the left button pressed there     MMOVE:x:y  the pointer moved there
 //   MUP:x:y    the button let go there            MCLICK:x:y press and release in place
+//   PCLICK:px:py  MCLICK at a pixel of the picture (the window's mouse mapping)
 //   WHEEL:d    the wheel turned d notches (positive: away from the user, up the list)
 //   MDRAG:x0:y0:x1:y1:n[:hold]  press at x0,y0 on the step's frame, move evenly to
 //              x1,y1 over the next n frames, stay still `hold` frames (default 0:
