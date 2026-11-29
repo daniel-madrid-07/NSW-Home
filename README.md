@@ -241,7 +241,7 @@ stop sharing, turn "Share My Activity" off.
 ## Troubleshooting
 
 **The window stays white, black or shows a message instead of the menu (Windows).** NSW-Home
-draws its window with the graphics card that drives the monitor it is on, then the default card,
+draws its window with the default graphics card (the one Windows picks for it), then the card that drives its monitor,
 then WARP (Direct3D on the processor), then plain software drawing, taking the first that works.
 If none does, the window says so and names a log file. To see what happened, start it with the
 log turned on and attach the file to an issue:

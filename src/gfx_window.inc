@@ -2,21 +2,26 @@
 // drawing diagnostics log (issue #15: a window that stays white on some PCs).
 //
 // The window is drawn by the first of these that works, in order:
-//   1. Direct3D 11 on the graphics card that drives the window's monitor,
-//   2. Direct3D 11 on the default card (when that is another one),
+//   1. Direct3D 11 on the default card (adapter 0: it follows the Windows graphics
+//      preference, so a laptop's "High performance" card),
+//   2. Direct3D 11 on the card that drives the window's monitor (when another one),
 //   3. WARP (Direct3D 11 on the processor),
 //   4. a Direct2D window target drawn in software.
-// Each is checked with a black frame put on the screen before it is taken. A target
-// that keeps failing to draw is dropped for the next one; a lost device starts the
-// list again. When nothing works the window shows a plain message with the log's path
-// (see PaintFailure) instead of staying white.
+// The first set-up is checked with a black frame put on the screen; later ones (after a
+// lost device or a failed resize) by the next real frame, so there is no black flash. A
+// target that keeps failing to draw, or loses its device 3 times in a row, is dropped
+// for the next one. When nothing works the window shows a plain message with the log's
+// path (see PaintFailure) instead of staying white.
 //
 // NSWHOME_RENDERER=hw|warp|software forces one (hw: 1 then 2).
 // NSWHOME_LOG=1 writes the log to the data folder (nswhome.log), NSWHOME_LOG=<file>
 // there; without it the log is still written as soon as anything in the drawing setup
-// fails. NSWHOME_GFX_FAULT (tests only, comma-separated): hwmon, hwdef, warp, software
-// make that step fail; present makes every Direct3D present fail; lost loses the
-// device once; vblank makes every present wait 300 ms on the screen's refresh.
+// fails. It holds at most 1 MB per run (and starts again past half of that).
+// NSWHOME_GFX_FAULT (tests only, comma-separated): hwdef, hwmon, warp, software make
+// that step fail; present makes every Direct3D present fail; lost loses the device
+// once, lostloop on every swap-chain frame; vblank makes every present wait 300 ms on
+// the refresh, slowburst only three; resize fails the software target's resize;
+// fastretry retries at once when nothing works; smalllog caps the log at 4 KB.
 
 // ---- the log ----------------------------------------------------------------
 
@@ -24,12 +29,24 @@ static std::wstring diagPath;
 static bool diagOn = false;
 static std::vector<std::wstring> diagEarly; // lines from before the file was opened
 static const ULONGLONG diagStart = GetTickCount64();
+static ULONGLONG diagBytes = 0;        // the file's size as far as this run knows
+static ULONGLONG diagLimit = 1u << 20; // never grows past a megabyte
+static bool diagFull = false;
+
+static bool Fault(const wchar_t* token);
 
 static void DiagWrite(const std::wstring& line) {
+    if (diagFull) return;
     FILE* f = nullptr;
     if (diagPath.empty() || _wfopen_s(&f, diagPath.c_str(), L"a, ccs=UTF-8") || !f) return;
-    fputws(line.c_str(), f);
-    fputwc(L'\n', f);
+    diagBytes += line.size() + 2;
+    if (diagBytes > diagLimit) {
+        diagFull = true;
+        fputws(L"(log full: nothing more is written this run)\n", f);
+    } else {
+        fputws(line.c_str(), f);
+        fputwc(L'\n', f);
+    }
     fclose(f);
 }
 
@@ -37,9 +54,12 @@ static void DiagWrite(const std::wstring& line) {
 static void DiagOpen() {
     if (diagOn || diagPath.empty()) return;
     diagOn = true;
+    if (Fault(L"smalllog")) diagLimit = 4096; // tests: the limit reached quickly
     WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExW(diagPath.c_str(), GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > (1u << 20)))
-        DeleteFileW(diagPath.c_str()); // never grows past a megabyte
+    if (GetFileAttributesExW(diagPath.c_str(), GetFileExInfoStandard, &fa)) {
+        diagBytes = (static_cast<ULONGLONG>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+        if (diagBytes > diagLimit / 2 && DeleteFileW(diagPath.c_str())) diagBytes = 0; // a new run starts it again
+    }
     for (const std::wstring& l : diagEarly) DiagWrite(l);
     diagEarly.clear();
 }
@@ -76,8 +96,8 @@ std::wstring DiagPath() {
 
 // ---- the window's target ----------------------------------------------------
 
-enum Stage { kMonitorGpu, kDefaultGpu, kWarp, kSoftware, kStages, kNoTarget = kStages };
-static const wchar_t* const kStageNames[] = {L"hardware (monitor's GPU)", L"hardware (default GPU)", L"WARP",
+enum Stage { kDefaultGpu, kMonitorGpu, kWarp, kSoftware, kStages, kNoTarget = kStages };
+static const wchar_t* const kStageNames[] = {L"hardware (default GPU)", L"hardware (monitor's GPU)", L"WARP",
                                              L"software window target", L"none"};
 
 static ComPtr<ID3D11Device> d3dDev;
@@ -85,10 +105,18 @@ static ComPtr<ID2D1Device> d2dDev;
 static ComPtr<ID2D1DeviceContext> dc;
 static ComPtr<IDXGISwapChain1> swapChain;
 static int stage = kNoTarget;
-static int firstStage = kMonitorGpu, lastStage = kSoftware; // NSWHOME_RENDERER narrows these
+static int firstStage = kDefaultGpu, lastStage = kSoftware; // NSWHOME_RENDERER narrows these
 static bool vsync = true;         // paced by Present waiting on the refresh; false: by a timer
 static int slowPresents = 0;      // presents in a row that waited far longer than a refresh
 static int failStreak = 0;        // frames in a row that could not be put on the screen
+static int lostCount = 0;         // device losses since the last stretch of good frames
+static int lossFloor = 0;         // a lost device sets up again from here (raised by repeated losses)
+static int goodFrames = 0;        // frames put on the screen since the last loss
+static int timerFrames = 0;       // frames paced by the timer since the refresh was last tried
+static bool timerPeriod = false;  // timeBeginPeriod(1) taken for the timer
+static int retries = 0;           // set-ups tried again after nothing worked
+static bool quietRetry = false;   // a retry that logs only its outcome
+static int presentCount = 0;      // presents made since the program started
 static int presentsLogged = 0;
 static bool presented = false;    // a frame has reached the window
 static bool occludedSaid = false, lostOnce = false;
@@ -283,12 +311,17 @@ static HRESULT TestFrame() {
     return hr;
 }
 
-static const wchar_t* const kFaultNames[] = {L"hwmon", L"hwdef", L"warp", L"software"};
+static const wchar_t* const kFaultNames[] = {L"hwdef", L"hwmon", L"warp", L"software"};
 
 // The first target from stage `from` on that works.
 static bool Choose(int from) {
     DropTarget();
     generation++; // every picture belongs to the old device
+    const bool wasOn = diagOn;
+    if (quietRetry) { // the same lines as the first try: not written again
+        diagOn = false;
+        diagEarly.clear();
+    }
     const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXW mi = {};
     mi.cbSize = sizeof(mi);
@@ -297,7 +330,18 @@ static bool Choose(int from) {
     frameMs = SaneHz(hz) ? 1000.0f / hz : 1000.0f / 60.0f;
     Diag(L"window's monitor: %s, %lu Hz%s", mi.szDevice, hz, SaneHz(hz) ? L"" : L" (not usable as a clock: 60 assumed)");
     ComPtr<IDXGIAdapter1> mine = AdapterForMonitor(monitor);
-    if (!mine) Diag(L"no hardware adapter shows the window's monitor: the default one is used");
+    if (!mine) Diag(L"no hardware adapter shows the window's monitor: only the default one is tried");
+    if (mine) { // the default adapter (first: it follows the Windows graphics preference) is tried first
+        ComPtr<IDXGIFactory1> factory;
+        ComPtr<IDXGIAdapter1> first;
+        DXGI_ADAPTER_DESC1 a = {}, b = {};
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && SUCCEEDED(factory->EnumAdapters1(0, &first)) &&
+            SUCCEEDED(first->GetDesc1(&a)) && SUCCEEDED(mine->GetDesc1(&b)) &&
+            a.AdapterLuid.LowPart == b.AdapterLuid.LowPart && a.AdapterLuid.HighPart == b.AdapterLuid.HighPart) {
+            Diag(L"the window's monitor is on the default adapter");
+            mine.Reset(); // the monitor's step would try the same card again
+        }
+    }
     for (int s = (std::max)(from, firstStage); s <= lastStage; s++) {
         Diag(L"trying %s", kStageNames[s]);
         HRESULT hr = E_FAIL;
@@ -320,10 +364,14 @@ static bool Choose(int from) {
             hr = rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), brush.GetAddressOf());
             if (FAILED(hr)) Said(L"CreateSolidColorBrush", hr);
         }
-        if (SUCCEEDED(hr)) hr = TestFrame();
+        // The black test frame only before anything was shown: later set-ups are checked by
+        // the next real frame (a failing one counts towards the next way), with no black flash.
+        if (SUCCEEDED(hr) && !presented) hr = TestFrame();
         if (SUCCEEDED(hr)) {
             stage = s;
             failStreak = 0;
+            if (!diagOn && wasOn) DiagOpen(); // a quiet retry that worked: say so
+            if (retries) Diag(L"set up again after %d tries", retries);
             UINT w, h;
             ClientSize(w, h);
             Fit(static_cast<float>(w), static_cast<float>(h));
@@ -335,8 +383,12 @@ static bool Choose(int from) {
     }
     // Nothing works: draw into a small picture nobody sees (so the menu still runs)
     // and let the window say so (PaintFailure).
+    if (!diagOn && wasOn) { // a quiet retry: only the outcome
+        diagEarly.clear();
+        DiagOpen();
+    }
     DiagOpen();
-    Diag(L"NO WAY TO DRAW THE WINDOW: it shows a message instead");
+    if (!retries) Diag(L"NO WAY TO DRAW THE WINDOW: it shows a message instead");
     offscreen.Reset();
     if (SUCCEEDED(wic->CreateBitmap(64, 36, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, offscreen.GetAddressOf())) &&
         SUCCEEDED(d2d->CreateWicBitmapRenderTarget(
@@ -355,11 +407,11 @@ static bool Choose(int from) {
 bool AttachWindow(HWND hwnd) {
     window = hwnd;
     const std::wstring force = EnvText(L"NSWHOME_RENDERER");
-    if (force == L"hw") lastStage = kDefaultGpu;
+    if (force == L"hw") lastStage = kMonitorGpu;
     else if (force == L"warp") firstStage = lastStage = kWarp;
     else if (force == L"software") firstStage = lastStage = kSoftware;
     if (!force.empty()) Diag(L"NSWHOME_RENDERER=%s", force.c_str());
-    Choose(kMonitorGpu);
+    Choose(kDefaultGpu);
     return rt != nullptr; // false only when not even the hidden picture could be made
 }
 
@@ -391,7 +443,13 @@ void PaintFailure(HDC hdc, const RECT& rc) {
 void Resize(UINT w, UINT h) {
     if (!window || w == 0 || h == 0) return;
     if (hwndRt) {
-        hwndRt->Resize(D2D1::SizeU(w, h));
+        const HRESULT hr = Fault(L"resize") ? E_FAIL : hwndRt->Resize(D2D1::SizeU(w, h));
+        if (FAILED(hr)) {
+            DiagOpen();
+            Diag(L"resize to %ux%u (software): hr=0x%08X; drawing set up again", w, h, static_cast<unsigned>(hr));
+            Choose(kDefaultGpu);
+            return;
+        }
     } else if (swapChain) {
         dc->SetTarget(nullptr);
         HRESULT hr = swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
@@ -399,7 +457,7 @@ void Resize(UINT w, UINT h) {
         if (FAILED(hr)) {
             DiagOpen();
             Diag(L"resize to %ux%u: hr=0x%08X; drawing set up again", w, h, static_cast<unsigned>(hr));
-            Choose(kMonitorGpu);
+            Choose(kDefaultGpu);
             return;
         }
     } else {
@@ -414,31 +472,45 @@ static void Pace() {
     LARGE_INTEGER f, now;
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&now);
-    const double ms = lastFrame.QuadPart ? (now.QuadPart - lastFrame.QuadPart) * 1000.0 / f.QuadPart : 1e9;
-    if (ms < frameMs) Sleep(static_cast<DWORD>(frameMs - ms));
+    if (!timerPeriod) timerPeriod = timeBeginPeriod(1) == TIMERR_NOERROR; // 1 ms sleeps, not 15.6
+    if (!lastFrame.QuadPart) return;
+    const double ms = (now.QuadPart - lastFrame.QuadPart) * 1000.0 / f.QuadPart;
+    if (ms + 1.5 < frameMs) Sleep(static_cast<DWORD>(frameMs - ms - 1.0));
+    for (;;) { // the last part of the frame by the counter: even at 120/144 Hz
+        QueryPerformanceCounter(&now);
+        if ((now.QuadPart - lastFrame.QuadPart) * 1000.0 / f.QuadPart >= frameMs) break;
+        YieldProcessor();
+    }
 }
 
 bool End() {
     if (!window) return SUCCEEDED(rt->EndDraw()); // offscreen
     if (stage == kNoTarget) {
         rt->EndDraw();
-        if (GetTickCount64() - lastRetry > 10000) { // maybe a driver came back
-            Diag(L"trying again to draw the window");
-            if (Choose(kMonitorGpu)) InvalidateRect(window, nullptr, TRUE);
+        if (GetTickCount64() - lastRetry >= (Fault(L"fastretry") ? 0u : 9999u)) { // maybe a driver came back
+            retries++;
+            if (retries == 1) Diag(L"trying again to draw the window (every 10 s; later tries logged only when they work)");
+            quietRetry = retries > 1;
+            if (Choose(kDefaultGpu)) InvalidateRect(window, nullptr, TRUE);
+            quietRetry = false;
         }
+        if (Fault(L"fastretry")) return false;
         Sleep(50);
         return false;
     }
     LARGE_INTEGER t0, t1, f;
-    QueryPerformanceCounter(&t0);
     HRESULT hr = rt->EndDraw();
+    QueryPerformanceCounter(&t0); // only the present is timed, not the menu's own drawing
     if (presented && !lostOnce && Fault(L"lost")) {
         lostOnce = true;
         hr = D2DERR_RECREATE_TARGET;
     }
+    if (presented && swapChain && Fault(L"lostloop")) hr = DXGI_ERROR_DEVICE_REMOVED; // lost on every frame
     bool occluded = false;
     if (SUCCEEDED(hr) && swapChain) {
+        presentCount++;
         if (vsync && Fault(L"vblank")) Sleep(300);
+        if (vsync && presentCount >= 6 && presentCount < 9 && Fault(L"slowburst")) Sleep(300); // a short hiccup
         hr = swapChain->Present(vsync ? 1 : 0, 0);
         if (Fault(L"present")) hr = E_FAIL;
         occluded = hr == DXGI_STATUS_OCCLUDED;
@@ -456,9 +528,18 @@ bool End() {
     }
     if (hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         DiagOpen();
-        Diag(L"device lost (hr=0x%08X, reason 0x%08X): drawing set up again", static_cast<unsigned>(hr),
-             d3dDev ? static_cast<unsigned>(d3dDev->GetDeviceRemovedReason()) : 0u);
-        Choose(kMonitorGpu);
+        const unsigned reason = d3dDev ? static_cast<unsigned>(d3dDev->GetDeviceRemovedReason()) : 0u;
+        goodFrames = 0;
+        if (++lostCount >= 3) { // lost again and again (a driver that keeps resetting): the next way
+            Diag(L"device lost (hr=0x%08X, reason 0x%08X) %d times in a row: the next way is tried",
+                 static_cast<unsigned>(hr), reason, lostCount);
+            lostCount = 0;
+            lossFloor = stage + 1;
+            Choose(lossFloor);
+        } else {
+            Diag(L"device lost (hr=0x%08X, reason 0x%08X): drawing set up again", static_cast<unsigned>(hr), reason);
+            Choose((std::max)(firstStage, lossFloor));
+        }
         return false;
     }
     if (FAILED(hr)) {
@@ -471,19 +552,28 @@ bool End() {
         return false;
     }
     failStreak = 0;
+    if (++goodFrames >= 600) lostCount = 0; // ten seconds of good frames: a later loss starts over
     if (!presented) {
         presented = true;
         Diag(L"first frame drawn in the window at %llu ms", GetTickCount64() - diagStart);
     }
     // A refresh that holds a frame back far longer than any screen would is no clock.
-    if (vsync && !occluded && ms > 200.0) {
-        if (++slowPresents >= 2) {
+    // The first frames (pictures uploading, the driver warming up) are not judged, and it
+    // takes several slow presents in a row; on a swap chain the refresh is tried again later.
+    if (vsync && !occluded && presentCount > 5 && ms > 200.0) {
+        if (++slowPresents >= 4) {
             vsync = false;
+            timerFrames = 0;
             Diag(L"presents wait %.0f ms on the refresh: clock is now a timer (%.1f ms a frame)", ms, frameMs);
             if (hwndRt) Choose(stage); // its presents wait on their own: made again without
         }
     } else if (vsync) {
         slowPresents = 0;
+    }
+    if (!vsync && swapChain && ++timerFrames >= 1800) { // about 30 s: maybe the refresh is a clock again
+        vsync = true;
+        slowPresents = 0;
+        Diag(L"the screen's refresh is tried again as the clock");
     }
     if (!vsync || occluded) Pace();
     QueryPerformanceCounter(&lastFrame);
@@ -492,5 +582,7 @@ bool End() {
 
 void ReleaseWindowTarget() {
     DropTarget();
+    if (timerPeriod) timeEndPeriod(1);
+    timerPeriod = false;
     window = nullptr;
 }

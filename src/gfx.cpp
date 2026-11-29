@@ -6,6 +6,7 @@
 #include <dxgi1_2.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
+#include <timeapi.h>
 #include <wrl/client.h>
 #include <map>
 #include <cmath>
