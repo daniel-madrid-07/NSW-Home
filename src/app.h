@@ -495,6 +495,8 @@ void OnWheel(float delta);
 void Draw(double t, float dt);
 // True while something is moving, so the main loop keeps rendering.
 bool Animating();
+// The program's version ("0.3.2").
+const wchar_t* Version();
 void OnLibraryChanged();
 void OnGameExit(const std::string& id, bool quick);
 void OnHomePressed();

@@ -100,6 +100,24 @@ void Begin(Color clear);
 // caller should just draw the next frame.
 bool End();
 
+#ifdef _WIN32
+// The window's target (gfx_window.inc). True when no way of drawing the window works:
+// the window should then show PaintFailure instead of the menu.
+bool WindowFailed();
+// A frame has reached the window.
+bool Presented();
+// What draws the window: "hardware (monitor's GPU)", "WARP", "none"...
+const wchar_t* RendererName();
+// A plain GDI message in `rc`: the window could not be drawn, the log is at DiagPath().
+void PaintFailure(HDC hdc, const RECT& rc);
+// The drawing diagnostics log. DiagInit: `defaultPath` is where it goes for NSWHOME_LOG=1
+// and when the drawing setup fails (NSWHOME_LOG=<file> puts it there instead); lines
+// from before it is opened are kept and written then.
+void DiagInit(const std::wstring& defaultPath);
+void Diag(const wchar_t* fmt, ...);
+std::wstring DiagPath();
+#endif
+
 // Design-space <-> window pixels (for mouse hit testing).
 void ToDesign(int px, int py, float& x, float& y);
 // How many pixels of the target one layout unit takes right now: 1.5 on a

@@ -65,6 +65,7 @@ constexpr UINT WM_CAPTURE_DONE = WM_APP + 20; // wParam: saved or not; lParam: h
 
 HWND hwnd = nullptr;
 bool quit = false;
+bool paintWanted = false; // Windows asked for the window to be painted (uncovered, first shown)
 bool fullscreen = false;
 bool windowVisible = true;
 WINDOWPLACEMENT windowedPlacement = {sizeof(WINDOWPLACEMENT)};
@@ -3161,9 +3162,25 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_ERASEBKGND:
+        // Black, never white, until the first frame is on the screen (issue #15).
+        if (!gfx::Presented()) {
+            RECT client;
+            GetClientRect(h, &client);
+            FillRect(reinterpret_cast<HDC>(wp), &client, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        }
         return 1;
     case WM_PAINT:
+        if (gfx::WindowFailed()) { // nothing can draw the window: say so, with where the log is
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            RECT client;
+            GetClientRect(h, &client);
+            gfx::PaintFailure(dc, client);
+            EndPaint(h, &ps);
+            return 0;
+        }
         ValidateRect(h, nullptr);
+        paintWanted = true; // the next pass draws a frame, in front or not
         return 0;
     case WM_KEYDOWN: {
         sfxPress++;
@@ -4127,6 +4144,109 @@ static int RunAppletTest(HINSTANCE inst, const std::wstring& mode, const std::ws
     return 0;
 }
 
+namespace {
+
+// --version and --help: to the console the program was started from, if any (a window
+// program has none of its own), or to wherever its output was sent.
+void Print(const std::wstring& text) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    bool own = false;
+    if ((!out || out == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS)) {
+        out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        own = true;
+    }
+    if (!out || out == INVALID_HANDLE_VALUE) return;
+    DWORD mode = 0, done = 0;
+    if (GetConsoleMode(out, &mode)) {
+        WriteConsoleW(out, text.c_str(), static_cast<DWORD>(text.size()), &done, nullptr);
+    } else {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+        std::string u(static_cast<size_t>((std::max)(n, 0)), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), u.data(), n, nullptr, nullptr);
+        WriteFile(out, u.data(), static_cast<DWORD>(u.size()), &done, nullptr);
+    }
+    if (own) CloseHandle(out);
+}
+
+const wchar_t* const kHelp =
+    L"  --windowed         open in a window, not full screen\n"
+    L"  --background       open without taking the focus\n"
+    L"  --log              write launch details to debug.log in the data folder\n"
+    L"  --version          print the version and end\n"
+    L"Environment:\n"
+    L"  NSWHOME_LOG=1      write how the window is drawn to nswhome.log in the data folder\n"
+    L"  NSWHOME_LOG=<file> the same, to that file\n"
+    L"  NSWHOME_RENDERER=hw|warp|software   force one way of drawing the window\n";
+
+std::wstring OsText() {
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    OSVERSIONINFOW v = {};
+    v.dwOSVersionInfoSize = sizeof(v);
+    auto get = reinterpret_cast<RtlGetVersionFn>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")));
+    if (!get || get(&v) != 0) return L"Windows (version unknown)";
+    wchar_t text[64];
+    swprintf_s(text, L"Windows %lu.%lu.%lu", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
+    return text;
+}
+
+// Test (--rendertest <log>): the window's drawing set up on a window that is never
+// shown, a few frames drawn and a resize, and what happened written to the log; with
+// NSWHOME_GFX_FAULT the fallbacks are taken (tools/render_test.sh reads the log).
+int RunRenderTest(HINSTANCE inst) {
+    WNDCLASSEXW wc = {sizeof(wc)};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"NSWHomeRenderTest";
+    RegisterClassExW(&wc);
+    HWND w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP, -4000, -4000, 640, 360,
+                             nullptr, nullptr, inst, nullptr); // never shown
+    if (!w || !gfx::AttachWindow(w)) return 2;
+    int drawn = 0;
+    for (int i = 0; i < 40; i++) {
+        if (i == 20) gfx::Resize(800, 450);
+        gfx::Begin(gfx::rgb(0x2D2D2D));
+        gfx::Rect(100, 100, 300, 200, gfx::rgb(0x00C3E3));
+        if (gfx::End()) drawn++;
+    }
+    gfx::Diag(L"rendertest: renderer=%s failed=%d presented=%d drawn=%d", gfx::RendererName(), gfx::WindowFailed() ? 1 : 0,
+              gfx::Presented() ? 1 : 0, drawn);
+    if (gfx::WindowFailed()) {
+        // The message the window would show: dark, with light letters.
+        BITMAPINFO bi = {};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = 640;
+        bi.bmiHeader.biHeight = -360;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HDC mem = CreateCompatibleDC(nullptr);
+        HBITMAP dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        int dark = 0, light = 0;
+        if (dib && bits) {
+            HGDIOBJ old = SelectObject(mem, dib);
+            RECT rc = {0, 0, 640, 360};
+            gfx::PaintFailure(mem, rc);
+            GdiFlush();
+            const uint32_t* px = static_cast<const uint32_t*>(bits);
+            for (int p = 0; p < 640 * 360; p++) {
+                const uint32_t c = px[p] & 0xFFFFFF;
+                if (c == 0) dark++;
+                else if ((c & 0xFF) > 0x80) light++;
+            }
+            SelectObject(mem, old);
+            DeleteObject(dib);
+        }
+        DeleteDC(mem);
+        gfx::Diag(L"rendertest: message pixels dark=%d light=%d", dark, light);
+    }
+    DestroyWindow(w);
+    return 0;
+}
+
+} // namespace
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     int argc = 0;
@@ -4138,8 +4258,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     int seqFrames = 0;
     std::wstring webTestPage, webTestLog; // --webtest <page.html> <log file> [cycles]
     int webTestCycles = 3;
+    std::wstring renderTestLog; // --rendertest <log file>
     for (int i = 1; i < argc; i++) {
-        if (!wcscmp(argv[i], L"--windowed")) windowed = true;
+        if (!wcscmp(argv[i], L"--version") || !wcscmp(argv[i], L"-v")) {
+            Print(std::wstring(L"NSW-Home ") + ui::Version() + L"\n");
+            return 0;
+        } else if (!wcscmp(argv[i], L"--help") || !wcscmp(argv[i], L"-h") || !wcscmp(argv[i], L"/?")) {
+            Print(std::wstring(L"NSW-Home ") + ui::Version() + L"\n" + kHelp);
+            return 0;
+        } else if (!wcscmp(argv[i], L"--rendertest") && i + 1 < argc) {
+            renderTestLog = argv[++i];
+        } else if (!wcscmp(argv[i], L"--rendertest")) return 64;
+        else if (!wcscmp(argv[i], L"--windowed")) windowed = true;
         else if (!wcscmp(argv[i], L"--background")) background = true;
         else if (!wcscmp(argv[i], L"--log")) logging = true;
         else if (!wcscmp(argv[i], L"--capture-test")) captureTest = true;
@@ -4178,7 +4308,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
     }
 
-    if (!gfx::Init()) return 1;
+    // (--rendertest -: the log where it goes by itself)
+    if (!renderTestLog.empty() && renderTestLog != L"-") SetEnvironmentVariableW(L"NSWHOME_LOG", renderTestLog.c_str());
+    if (!gfx::Init()) {
+        // Not even the drawing factories: write that down where it can be found.
+        FILE* f = nullptr;
+        if (!_wfopen_s(&f, (DataDir() + L"\\nswhome.log").c_str(), L"a, ccs=UTF-8") && f) {
+            fwprintf(f, L"NSW-Home %s: Direct2D, DirectWrite or WIC could not be started\n", ui::Version());
+            fclose(f);
+        }
+        return 1;
+    }
+    gfx::DiagInit(DataDir() + L"\\nswhome.log");
+    gfx::Diag(L"NSW-Home %s, %s", ui::Version(), OsText().c_str());
+    if (!renderTestLog.empty()) {
+        int rc = RunRenderTest(inst);
+        gfx::Shutdown();
+        return rc;
+    }
     LoadConfig();
     {
         // Menu text in the console's own typeface when the owner's firmware is
@@ -4245,6 +4392,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     wc.lpszClassName = L"NSWHomeWindow";
     RegisterClassExW(&wc);
 
@@ -4281,7 +4429,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     while (!quit) {
         bool foreground = windowVisible && GetForegroundWindow() == hwnd;
-        bool render = windowVisible && !IsIconic(hwnd) && (foreground || ui::Animating());
+        bool render = windowVisible && !IsIconic(hwnd) && (foreground || ui::Animating() || paintWanted);
         // Rendering blocks on vsync, so an active menu needs no extra wait.
         // Hidden behind a game it wakes 10 times a second for the Guide
         // button and the emulator window; otherwise it idles.
@@ -4315,7 +4463,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             float dt = static_cast<float>(now.QuadPart - last.QuadPart) / freq.QuadPart;
             last = now;
             ui::Draw(static_cast<double>(now.QuadPart - start.QuadPart) / freq.QuadPart, (std::min)(dt, 0.1f));
-            gfx::End();
+            if (gfx::End()) paintWanted = false;
             // The interface can change under a pointer that stays still (the
             // page scrolls, another screen comes up): no mouse message tells
             // of it, so the hand is settled again after every frame drawn.

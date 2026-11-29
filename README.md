@@ -238,6 +238,26 @@ it does not end friends: your friends, your friend code and "Share My Activity" 
 were (the pictures are fetched again), and only "Show My Picture to Friends" is turned off. To
 stop sharing, turn "Share My Activity" off.
 
+## Troubleshooting
+
+**The window stays white, black or shows a message instead of the menu (Windows).** NSW-Home
+draws its window with the graphics card that drives the monitor it is on, then the default card,
+then WARP (Direct3D on the processor), then plain software drawing, taking the first that works.
+If none does, the window says so and names a log file. To see what happened, start it with the
+log turned on and attach the file to an issue:
+
+```
+set NSWHOME_LOG=1
+NSW-Home.exe
+```
+
+The log is `nswhome.log` in the data folder (`%APPDATA%\NSW-Home`); `NSWHOME_LOG=<file>` writes
+it elsewhere. It lists every graphics adapter and screen, what was tried and each result. It is
+also written by itself whenever a step of the drawing setup fails. `NSWHOME_RENDERER=hw`, `warp`
+or `software` forces one way of drawing, which helps on PCs with several graphics adapters or a
+virtual display (Moonlight, Parsec, virtual display drivers). `NSW-Home.exe --version` prints the
+version.
+
 ## Privacy
 
 NSW-Home sends nothing over the network until you turn something on: friends (after a consent

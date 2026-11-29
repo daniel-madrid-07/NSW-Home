@@ -19613,3 +19613,7 @@ void DebugGoto(const std::wstring& name) {
 }
 
 } // namespace ui
+
+const wchar_t* ui::Version() {
+    return kNSWHomeVersion;
+}
