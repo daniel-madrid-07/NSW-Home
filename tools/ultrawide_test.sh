@@ -4,7 +4,9 @@
 #   2. at 21:9 and 32:9 the page's ground reaches both edges, the users' pictures stay round
 #      and in their corner, the middle of the pages is the 16:9 picture exactly (centred,
 #      nothing stretched), the launch screen is black to the edges;
-#   3. a click at a pixel lands on the item drawn there, also beyond the 16:9 space.
+#   3. what keeps to a corner (the album's sort and scroll mark, the capture notice) or to a
+#      centred panel (the options panel's hints) is drawn there, as on 16:9;
+#   4. a click at a pixel lands on the item drawn there, also beyond the 16:9 space.
 # The checks are tools/ultrawide_check.py's.
 #   bash tools/ultrawide_test.sh
 #   EXE=<program>   the build to test (default build/dev.exe)
@@ -37,7 +39,7 @@ fails=0
 fail() { echo "  FAIL $*"; fails=$((fails+1)); }
 
 SCREENS="home-1 home-1l home-2 home-2l all-1 all-2 all-2l settings-1 settings-2 settings-2l user-1 user-2 dialog-1 dialog-2
-         launch-1 launch-2 who-2 album-2 pads-2 options-2 sys-1 sys-2 last-1 last-2 users-2 mouse-pick-2 capture-notice-2"
+         launch-1 launch-2 who-2 album-2 pads-2 options-2 sys-1 sys-2 last-1 last-2 users-2 mouse-pick-2 capture-notice-2 album-demo-2"
 if [ -x "$REF" ] || [ -f "$REF" ]; then
   echo "16:9 and 4:3: the same pictures as $REF"
   for size in 1920x1080 2560x1440 1280x720 1440x1080; do
@@ -68,6 +70,20 @@ for pair in 2560x1080:1920x1080 3440x1440:2560x1440 5120x1440:2560x1440 5120x216
     [ -f "$T/shots/flat_$flat/$s.png" ] || shot "$EXE" $flat $s "$T/shots/flat_$flat/$s.png"
   done
   $CHECK wide "$(W "$T/shots/$size")" $size "$(W "$T/shots/flat_$flat")" || fail "$size"
+  # What keeps to a corner or to its panel, against the same part drawn 16:9: the options
+  # panel's own footer (its hints inside the centred panel), the album's sort and count
+  # (top right) and scroll mark (right edge), the capture notice (top left).
+  for s in options-2 album-demo-2 capture-notice-2; do
+    [ -f "$T/shots/$size/$s.png" ] || shot "$EXE" $size $s "$T/shots/$size/$s.png"
+    [ -f "$T/shots/flat_$flat/$s.png" ] || shot "$EXE" $flat $s "$T/shots/flat_$flat/$s.png"
+  done
+  reg() { # <screen> <x0> <y0> <x1> <y1> <-1|0|1> <what>
+    $CHECK region "$(W "$T/shots/$size/$1.png")" $size "$(W "$T/shots/flat_$flat/$1.png")" $2 $3 $4 $5 $6       || fail "$size $1: $7"
+  }
+  reg options-2 126 652 1154 718 0 "the options panel's footer is not the 16:9 one"
+  reg album-demo-2 880 16 1280 82 1 "the album's sort and count are not in the top right corner"
+  reg album-demo-2 1248 88 1280 640 1 "the album's scroll mark is not at the right edge"
+  reg capture-notice-2 0 0 330 72 -1 "the capture notice is not in the top left corner"
   # Clicks: an extra column of the software grid (both styles); on HOME, with the third game
   # focused, the part of the first tile that lies beyond the 16:9 space's left edge.
   for st in 1 2; do

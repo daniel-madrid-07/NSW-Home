@@ -13,6 +13,10 @@
     python tools/ultrawide_check.py click <frame.png> <WxH> <style 1|2> <home|all> <item> <other>
         a --shotseq frame taken after a PCLICK on item <item>: the focus outline is on
         that item and not on <other> (where it was), so the click landed on the item drawn there
+    python tools/ultrawide_check.py region <wide.png> <WxH> <flat.png> <x0> <y0> <x1> <y1> <-1|0|1>
+        a part of a wide picture, in layout units of the 16:9 space, against the same part
+        of the screen drawn 16:9 at the same scale: kept with the screen's left edge (-1),
+        centred (0) or with its right edge (1); at most a few pixels may differ by more than 8 levels
 Each prints what it found and exits 1 on a failure.
 """
 import sys
@@ -187,6 +191,28 @@ def click(frame, size, style, screen, item, other):
     return on > 40 and off < 20
 
 
+def region(wide_png, size, flat_png, x0, y0, x1, y1, side):
+    pw, ph, s, ox, oy, room = fit(size)
+    img, ref = load(wide_png), load(flat_png)
+    if abs(ref.width / s - W) > 1:
+        print("  the 16:9 picture is %dx%d, not at %.2f px a unit" % (ref.width, ref.height, s))
+        return False
+    dx = ox + side * room * s
+    box = [int(round(v * s)) for v in (x0, y0, x1, y1)]
+    a = img.crop((box[0] + int(round(dx)), box[1] + int(round(oy)), box[2] + int(round(dx)), box[3] + int(round(oy))))
+    b = ref.crop(tuple(box))
+    A, B = a.tobytes(), b.tobytes()
+    # (A few levels apart is the drawing's rounding at a place a whole number of pixels
+    # further along, as on the users' round pictures under the notice; anything drawn in
+    # another place differs by far more.)
+    n = 0 if A == B else sum(1 for i in range(0, len(A), 3) if max(abs(A[i + k] - B[i + k]) for k in range(3)) > 8)
+    limit = max(20, a.width * a.height // 1000)
+    print("  %s, units %g-%g x %g-%g (%s): %d of %d pixels differ (at most %d may)"
+          % (wide_png.replace("\\", "/").split("/")[-1], x0, x1, y0, y1,
+             {-1: "left edge", 0: "centred", 1: "right edge"}[side], n, a.width * a.height, limit))
+    return n <= limit
+
+
 def main():
     what = sys.argv[1]
     if what == "same":
@@ -198,6 +224,8 @@ def main():
         ok = True
     elif what == "click":
         ok = click(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], int(sys.argv[6]), int(sys.argv[7]))
+    elif what == "region":
+        ok = region(sys.argv[2], sys.argv[3], sys.argv[4], *(float(v) for v in sys.argv[5:9]), int(sys.argv[9]))
     else:
         raise SystemExit(__doc__)
     sys.exit(0 if ok else 1)

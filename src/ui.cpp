@@ -3885,8 +3885,10 @@ void DrawAll(float dt) {
     PopClip();
     if (s2) {
         // Tab strip instead of a title, and the name in a balloon by the tile.
-        Text(L"Programas", 384, 24, 224, 40, 21, T.accent, Center);
-        Rect(384, Px(88), 224, Px(4), T.accent); // pixel rows 88 to 91
+        // (Kept over the grid's first columns when extra ones widen it.)
+        const float tabX = 384 - AllExtraCols() * (AL().tile + AL().gap) / 2;
+        Text(L"Programas", tabX, 24, 224, 40, 21, T.accent, Center);
+        Rect(tabX, Px(88), 224, Px(4), T.accent); // pixel rows 88 to 91
         HRule(48 + ScreenL(), 1232 + SideRoom(), Px(111), T.line);        // pixel row 111
         int rows = (n + cols - 1) / cols;
         float content = AL().y0 + rows * step, view = 646 - AL().top;
@@ -5205,10 +5207,12 @@ void DrawOptionsPanel(ListPage& p, float dt) {
         RRect(164.67f, 660, 19, 42, 8, T.text);
     }
     size_t firstHit = hits.size();
-    PushOffset(-89.33f, 0);
+    // (DrawHints keeps to the screen's right edge; the panel stays centred.)
+    const float inset = 89.33f + SideRoom();
+    PushOffset(-inset, 0);
     DrawHints({{L"B", L"Atrás", Btn::B}, {L"A", L"Confirmar", Btn::A}}, 1, true);
     PopTransform();
-    for (size_t i = firstHit; i < hits.size(); i++) hits[i].x -= 89.33f;
+    for (size_t i = firstHit; i < hits.size(); i++) hits[i].x -= inset;
     if (!whole) PopLayer();
     if (picker.open) {
         hits.clear(); // the list of choices blocks the page under it
@@ -13246,8 +13250,10 @@ void DrawAlbumS2() {
         float len = (std::max)(20.0f, track * view / content);
         float pos = (std::min)(1.0f, shotScroll / (content - view));
         // (On pixel columns 1885 to 1890.)
-        RRect(Px(1885), Snap(track0 + (track - len) * pos), Px(6), Snap(len), 2, alpha(cfg.dark ? rgb(0x5A5A5A) : rgb(0xC6C2C7), cells));
-        AddScrollBar(albDrag, Px(1885), track0, track, len, content - view);
+        // (At the screen's right edge, however wide.)
+        const float barX = Px(1885) + SideRoom();
+        RRect(barX, Snap(track0 + (track - len) * pos), Px(6), Snap(len), 2, alpha(cfg.dark ? rgb(0x5A5A5A) : rgb(0xC6C2C7), cells));
+        AddScrollBar(albDrag, barX, track0, track, len, content - view);
     }
 
     Header(3, L"Álbum");
@@ -13261,7 +13267,7 @@ void DrawAlbumS2() {
     // shows: newest first, every screenshot the emulators have saved.
     wchar_t count[64];
     swprintf_s(count, L"Todas las capturas (%d)", n);
-    const float size = 19.8f, right = 1198.0f + Px(2); // the wording ends on pixel column 1796
+    const float size = 19.8f, right = 1198.0f + Px(2) + SideRoom(); // the wording ends on pixel column 1796 (at the screen's right edge)
     float cw = TextWidth(count, size), sw = TextWidth(AlbSortName(), size);
     Text(count, right - cw, 30, cw + 8, 40, size, T.sub);
     Rect(Snap(right - cw - 12.0f), Px(58), Px(2), Px(37), T.sub); // 2 px wide, rows 58 to 94
@@ -18873,7 +18879,7 @@ void Draw(double t, float dt) {
         entry.Plain();
     }
     if (debugNotice) { // (the real one is a window of its own over the game: see RequestCapture)
-        PushOffset(24, 24);
+        PushOffset(24 + ScreenL(), 24); // in the screen's corner, however wide
         DrawNotice(debugNotice == 1);
         PopTransform();
     }
