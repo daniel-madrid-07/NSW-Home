@@ -2136,12 +2136,31 @@ std::vector<std::wstring> ArgWords(const std::wstring& s) {
     return out;
 }
 
+// One typed word, written again for the emulator's command line so that it
+// gets exactly that word: the quotes typed only group (an unclosed one ends
+// with the word, so it can never swallow the game after it), and a backslash
+// is always itself, also right before the closing quote (Windows would read
+// "D:\Ryu data\" as an escaped quote and run on into the game).
+std::wstring ArgWordOut(const std::wstring& typed) {
+    std::wstring w;
+    for (wchar_t c : typed)
+        if (c != L'"') w += c;
+    if (!w.empty() && w.find(L' ') == std::wstring::npos) return w; // (no quote in it, so nothing to escape)
+    std::wstring out = L"\"" + w;
+#ifdef _WIN32
+    size_t slashes = 0;
+    while (slashes < w.size() && w[w.size() - 1 - slashes] == L'\\') slashes++;
+    out.append(slashes, L'\\');
+#endif
+    return out + L"\"";
+}
+
 // The words typed for a game started with an emulator: the game's own when it
 // has some, else the install's. What NSW-Home puts on the command line itself
 // is left out of them, so that nothing is said twice (or two games named): the
-// full-screen switch, the game (-g <file>, or a dump's file name), the
-// profile when NSW-Home names one, -gamer and --hide-updates when the install's
-// command line has them.
+// full-screen switch, the game (-g <file>, or a dump's file name not given to
+// a switch), the profile when NSW-Home names one, -gamer and --hide-updates
+// when the install's command line has them; each also as --switch=value.
 std::wstring EmuExtraArgs(const std::string& emuId, const std::string& gameId, const EmuDef& def, bool namesUser) {
     auto own = cfg.gameArgs.find(gameId);
     auto inst = cfg.emuArgs.find(emuId);
@@ -2155,20 +2174,28 @@ std::wstring EmuExtraArgs(const std::string& emuId, const std::string& gameId, c
     auto dump = [&](const std::wstring& w) {
         static const wchar_t* const ends[] = {L".nsp", L".xci", L".nsz", L".xcz", L".nca", L".nro", L".nso"};
         for (const wchar_t* e : ends)
-            if (EndsWithI(unquoted(w), e)) return true;
+            if (EndsWithI(w, e)) return true;
         return false;
     };
+    bool lastSwitch = false; // the word kept before is a switch, which may take this one as its value
     for (size_t i = 0; i < words.size(); i++) {
         const std::wstring w = unquoted(words[i]);
-        const bool valued = (def.family == 'y' && (w == L"-g" || (namesUser && w == L"-u"))) ||
-                            (def.family == 'r' && namesUser && (w == L"--profile" || w == L"-p"));
+        const size_t eq = !w.empty() && w[0] == L'-' ? w.find(L'=') : std::wstring::npos;
+        const std::wstring name = eq == std::wstring::npos ? w : w.substr(0, eq);
+        const bool valued = (def.family == 'y' && (name == L"-g" || (namesUser && name == L"-u"))) ||
+                            (def.family == 'r' && namesUser && (name == L"--profile" || name == L"-p"));
         if (valued) {
-            i++; // and its value
+            if (eq == std::wstring::npos) i++; // and its value
+            lastSwitch = false;
             continue;
         }
-        if (w == L"-f" || w == L"--fullscreen" || dump(w)) continue;
-        if ((w == L"-gamer" || w == L"--hide-updates") && fmt.find(w) != std::wstring::npos) continue;
-        kept.push_back(words[i]);
+        if (name == L"-f" || name == L"--fullscreen" || (dump(w) && !lastSwitch)) {
+            lastSwitch = false;
+            continue;
+        }
+        if ((name == L"-gamer" || name == L"--hide-updates") && fmt.find(name) != std::wstring::npos) continue;
+        kept.push_back(ArgWordOut(words[i]));
+        lastSwitch = !w.empty() && w[0] == L'-' && eq == std::wstring::npos;
     }
     std::wstring out;
     for (const std::wstring& w : kept) out += (out.empty() ? L"" : L" ") + w;
@@ -2178,7 +2205,7 @@ std::wstring EmuExtraArgs(const std::string& emuId, const std::string& gameId, c
 std::wstring EmuLaunchArgs(const std::string& emuId, const std::wstring& gameFile, const std::string& gameId) {
     const EmuDef* def = FindEmu(emuId);
     if (!def) return {};
-    wchar_t args[2048], user[300] = L"";
+    wchar_t user[300] = L"";
     // The words typed by the user go right before the game: before "-g <file>"
     // in the yuzu family, before the file itself in the Ryujinx family, after
     // NSW-Home's own switches either way (so that a switch of theirs that
@@ -2212,17 +2239,17 @@ std::wstring EmuLaunchArgs(const std::string& emuId, const std::wstring& gameFil
         int index = YuzuUserIndex(*def, profile);
         if (index >= 0) swprintf_s(user, L"-u %d ", index);
     }
+    if (at == std::wstring::npos) return std::wstring(user) + fmt;
+    // (Put in by hand, not through a format: nothing typed is read as one.)
+    fmt.replace(at, 2, L"\"" + gameFile + L"\"");
     const std::wstring extra = EmuExtraArgs(emuId, gameId, *def, user[0] != 0);
-    if (!extra.empty() && at != std::wstring::npos && extra.size() < 1000) {
+    if (!extra.empty()) {
         size_t put = at;
         // "-g %s": the switch that names the game stays with it.
         if (put >= 3 && fmt[put - 1] == L' ' && fmt.compare(put - 3, 2, L"-g") == 0) put -= 3;
-        std::wstring safe = extra;
-        for (size_t p = 0; (p = safe.find(L'%', p)) != std::wstring::npos; p += 2) safe.insert(p, 1, L'%');
-        fmt.insert(put, safe + L" ");
+        fmt.insert(put, extra + L" ");
     }
-    swprintf_s(args, fmt.c_str(), (L"\"" + gameFile + L"\"").c_str());
-    return std::wstring(user) + args;
+    return std::wstring(user) + fmt;
 }
 
 // ---- first-start assistant ------------------------------------------------

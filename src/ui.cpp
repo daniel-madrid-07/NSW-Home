@@ -34,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
 using namespace gfx;
 
@@ -2813,49 +2814,96 @@ float TileRadius(float size) {
     return S2() ? size * 0.047f : 0.0f;
 }
 
-// The name of a game with no picture, in its tile: wrapped in whole lines that
-// all fit inside the tile, the last one ending in "…" when the name goes on
-// (a long name was cut through the middle of a line at the tile's bottom).
-void DrawTileName(const std::wstring& name, float x, float y, float size, Color c) {
-    const float fs = size * 0.085f, w = size - 28, lineH = fs * 1.3f;
-    const float top = y + size * 0.36f, room = size * 0.5f; // the box the name always had
-    const int most = (std::max)(1, static_cast<int>(room / lineH));
+// The name of a game with no picture, in its tile: wrapped in lines that all
+// fit inside the box the name always had, the last one ending in "…" when the
+// name goes on (a long name was cut through the middle of a line at the tile's
+// bottom). A word wider than the tile is broken between its characters, as
+// before. The lines are drawn by the same wrapped text as before (one line
+// break each); a name that fits is wrapped exactly as it always was. They are worked
+// out once per name and size, not on every frame.
+static std::wstring TileNameLines(const std::wstring& name, float fs, float w, int most) {
     lang::Verbatim data; // a game's name is nobody's wording
+    auto fits = [&](const std::wstring& s) { return TextWidth(s, fs, 600) <= w; };
+    auto whole = [](const std::wstring& s, size_t n) { // n characters, not half of one
+        if (n > 0 && n < s.size() && s[n - 1] >= 0xD800 && s[n - 1] <= 0xDBFF) n--;
+        return n;
+    };
+    // The longest start of s that fits (the widths only grow, so halving finds it).
+    auto longest = [&](const std::wstring& s, const std::wstring& tail) {
+        size_t lo = 0, hi = s.size();
+        while (lo < hi) {
+            const size_t mid = (lo + hi + 1) / 2;
+            if (fits(s.substr(0, whole(s, mid)) + tail)) lo = mid;
+            else hi = mid - 1;
+        }
+        return whole(s, lo);
+    };
     std::vector<std::wstring> lines;
     std::wstring line, rest;
     bool cut = false;
+    auto push = [&](const std::wstring& l) {
+        lines.push_back(l);
+        if (static_cast<int>(lines.size()) == most) cut = true;
+    };
     for (const lang::Word& wd : lang::Words(name)) {
         if (cut) {
             rest += (wd.space ? L" " : L"") + wd.text;
             continue;
         }
-        const std::wstring tried = line.empty() ? wd.text : line + (wd.space ? L" " : L"") + wd.text;
-        if (!line.empty() && TextWidth(tried, fs, 600) > w) {
-            lines.push_back(line);
-            if (static_cast<int>(lines.size()) == most) {
-                cut = true;
-                rest = wd.text;
+        std::wstring word = wd.text;
+        const std::wstring tried = line.empty() ? word : line + (wd.space ? L" " : L"") + word;
+        if (fits(tried)) {
+            line = tried;
+            continue;
+        }
+        if (!line.empty()) {
+            push(line);
+            line.clear();
+            if (cut) {
+                rest = word;
                 continue;
             }
-            line = wd.text;
-        } else {
-            line = tried;
         }
+        // A word too wide for a line of its own: as much of it as fits on each.
+        while (!fits(word)) {
+            size_t n = longest(word, L"");
+            if (n == 0) n = whole(word, 1) ? whole(word, 1) : 1;
+            push(word.substr(0, n));
+            word = word.substr(n);
+            if (cut) break;
+        }
+        if (cut) rest = word;
+        else line = word;
     }
-    if (!cut) lines.push_back(line);
-    if (cut) {
-        // The last line takes what did not fit after it, and so ends in "…" (Text trims it).
+    if (!cut || rest.empty()) return name; // all of it fits: wrapped as it always was
+    {
+        // The last line takes what did not fit after it, and so ends in "…".
         std::wstring& last = lines.back();
         std::wstring both = last + L" " + rest;
-        while (!both.empty() && TextWidth(both + L"…", fs, 600) > w) {
-            both.pop_back();
-            if (!both.empty() && both.back() >= 0xD800 && both.back() <= 0xDBFF) both.pop_back(); // (not half a character)
-        }
+        both = both.substr(0, longest(both, L"…"));
         while (!both.empty() && both.back() == L' ') both.pop_back();
         last = both + L"…";
     }
-    for (size_t k = 0; k < lines.size(); k++)
-        Text(lines[k], x + 14, top + k * lineH, w, lineH, fs, c, Center, 600); // (one word too wide is trimmed too)
+    std::wstring out;
+    for (const std::wstring& l : lines) out += (out.empty() ? L"" : L"\n") + l;
+    return out;
+}
+
+void DrawTileName(const std::wstring& name, float x, float y, float size, Color c) {
+    const float fs = size * 0.085f, w = size - 28;
+    const float top = y + size * 0.36f, room = size * 0.5f; // the box the name always had
+    const int most = (std::max)(1, static_cast<int>(room / (fs * 1.3f)));
+    static std::unordered_map<std::wstring, std::wstring> known;
+    std::wstring key = name;
+    key += L'|';
+    key += std::to_wstring(fs) + (S2() ? L"b" : L"a");
+    auto it = known.find(key);
+    if (it == known.end()) {
+        if (known.size() > 400) known.clear();
+        it = known.emplace(key, TileNameLines(name, fs, w - 1, most)).first;
+    }
+    lang::Verbatim data;
+    TextWrap(it->second, x + 14, top, w, room, fs, c, Center, 600);
 }
 
 void DrawTile(Game& g, float x, float y, float size) {
@@ -11484,7 +11532,7 @@ void AskArgs(const std::wstring& title, const std::wstring& text, std::function<
     entry.done = [done](const std::wstring& s) { done(TrimArgs(s)); };
 }
 
-// A row's value for such words: what they are, cut to fit, or "Ninguna".
+// A row's value for such words: what they are (the row cuts them to fit), or "Ninguna".
 std::wstring ArgsValue(const std::wstring& args) {
     if (args.empty()) return L"Ninguna";
     lang::Ignore(args);
@@ -16373,7 +16421,10 @@ bool DebugOverlays(const std::wstring& full) {
             for (const Game& g : games)
                 if (g.pc) {
                     const std::string id = g.id;
-                    AskArgs(L"Opciones de inicio del programa", g.args, [id](const std::wstring& s) { SetPcGameArgs(id, s); });
+                    AskArgs(L"Opciones de inicio del programa", g.args, [id](const std::wstring& s) {
+                        SetPcGameArgs(id, s);
+                        if (Game* set = FindGame(id)) set->args = s;
+                    });
                     break;
                 }
         } else if (name == L"entry-emuargs") {

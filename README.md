@@ -87,7 +87,10 @@ family, so a switch that takes a value gets the one typed after it. What NSW-Hom
 left out of them so that nothing is given twice: `-f` / `--fullscreen`, `-g <file>` and any game
 file (`.nsp`, `.xci`, `.nsz`, `.xcz`, `.nca`, `.nro`, `.nso`), `-u <n>` / `--profile` / `-p <name>`
 when NSW-Home names the profile itself, and `-gamer` / `--hide-updates` where its own command line
-has them. A command such as `lichii.exe -f -g game.nsp` is therefore what NSW-Home already runs for
+has them (each also in its `--switch=value` form; a game file typed right after another switch
+is kept as that switch's value). Quotes in an emulator's words only group: a quote left open closes
+at the end of its word, and a backslash is always a backslash, so `-r "D:\Ryu data\"` gives
+`D:\Ryu data\` and can never run on into the game. A command such as `lichii.exe -f -g game.nsp` is therefore what NSW-Home already runs for
 Lichii; nothing has to be typed for it. On Android, emulators are started as apps, and these
 options are not offered.
 

@@ -2,7 +2,8 @@
 # Launch options (issue #12), end to end and offscreen: the words typed for a PC program, for an
 # emulator install and for one game reach the started program's argv exactly, in the right place,
 # without the switches NSW-Home already puts there; the entries that take them save what is typed;
-# and a long name of a game with no picture stays inside its tile (pictures to look at).
+# and a long name of a game with no picture stays inside its tile (pictures to look at), while one
+# that fits is drawn as 0.3.1 did (REF=<0.3.1 build>, default C:/ALL/Coding/dockside/build/dev.exe).
 #   bash tools/launchargs_test.sh
 #   EXE=<program>   the build to test (default build/dev.exe)
 #   T=<folder>      where to work (default: nswhome_launchargs_test in the temporary directory; emptied first)
@@ -125,6 +126,43 @@ for st in 1 2; do
     pic "longname_all_s${st}_$th" all 30
   done
 done
+echo "8. words typed carelessly never swallow the game"
+rm -f "$T/games/b.nsp" # (section 7's game: the first tile is the one of section 1 again)
+seed eden "{'emuArgs': {'eden': '--title \"abc'}}"
+expect "an unclosed quote ends with its word" "$(argv)" "[-f][--title][abc][-g][$GAME]"
+seed eden "{'emuArgs': {'eden': '-r \"D:\\Ryu data\\\\\" --x'}}"
+expect "a backslash before the closing quote stays itself" "$(argv)" "[-f][-r][D:\Ryu data\][--x][-g][$GAME]"
+seed eden "{'emuArgs': {'eden': '\"\" --x'}}"
+expect "an empty word is kept" "$(argv)" "[-f][][--x][-g][$GAME]"
+seed ryujinx "{'emuArgs': {'ryujinx': '--fullscreen=yes --profile=Bob --mod x.nsp y.nsp'}}"
+expect "--switch=value forms left out; a dump given to a switch kept" "$(argv)" "[--profile][Ana][--fullscreen][--mod][x.nsp][$GAME]"
+seed eden "{'emuArgs': {'eden': '-g=z.nsp -f=1 --keep'}}"
+expect "-g=… and -f=… left out (yuzu)" "$(argv)" "[-f][--keep][-g][$GAME]"
+
+echo "9. names on tiles: one long word breaks over the lines; names that fit unchanged from 0.3.1"
+rm -f "$T/games/"*.nsp
+i=1; for nm in "Short" "The Legend of Something Quite Long Here" "Supercalifragilisticexpialidociousandevenlongerwordwithoutanyspaces" "Supercalifragilisticexpialidociousandevenlongerwordwithoutanyspacesthatgoesonandonforeverandeverandeverandeverandever"; do
+  python tools/make_fake_nsp.py "$T/games/g$i.nsp" "$T/keys" 0100abcd5678${i}000 "0=$nm|Pub|-" "6=$nm|Pub|-" >/dev/null; i=$((i+1)); done
+for st in 1 2; do
+  seed eden "{'menuStyle': $st}"
+  pic "longword_home_s$st" home 30
+  pic "longword_all_s$st" all 30
+done
+REF=${REF:-C:/ALL/Coding/dockside/build/dev.exe}
+if [ -f "$REF" ]; then
+  rm -f "$T/games/g4.nsp" # (the one name that does not fit: drawn differently on purpose)
+  for st in 1 2; do for v in home all; do
+    seed eden "{'menuStyle': $st}"
+    nsw "$EXE" --no-setup --shot $v "$(W "$T/shots/fit_${v}_s$st.png")" >/dev/null 2>&1
+    nsw "$REF" --no-setup --shot $v "$(W "$T/shots/fit_${v}_s${st}_ref.png")" >/dev/null 2>&1
+    expect "fitting names as REF draws them ($v, style $st)" "$(python -c "
+import sys; from PIL import Image, ImageChops
+a=Image.open(sys.argv[1]).convert('RGB'); b=Image.open(sys.argv[2]).convert('RGB')
+print(ImageChops.difference(a,b).getbbox())" "$(W "$T/shots/fit_${v}_s$st.png")" "$(W "$T/shots/fit_${v}_s${st}_ref.png")")" "None"
+  done; done
+else
+  echo "  (no REF build: the pixel comparison with 0.3.1 skipped)"
+fi
 echo "$fails failure(s)"
 echo "pictures: $(W "$T/shots")"
 exit $((fails > 0))
