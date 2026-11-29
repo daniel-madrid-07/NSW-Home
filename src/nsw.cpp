@@ -668,6 +668,20 @@ int pickLanguage(const std::vector<int>& preferred, const std::function<bool(int
     return -1;
 }
 
+// Titles, publishers and display version of a NACP of at least 0x3070 bytes.
+void readNacp(const Bytes& nacp, const std::vector<int>& preferred, Title& out) {
+    auto name = [&](int i) { return toWideTrimmed(cString(nacp, static_cast<size_t>(i) * 0x300, 0x200)); };
+    auto publisher = [&](int i) { return toWideTrimmed(cString(nacp, static_cast<size_t>(i) * 0x300 + 0x200, 0x100)); };
+    for (int i = 0; i < 16; ++i)
+        if (!name(i).empty()) out.all.push_back({i, name(i), publisher(i)});
+    int titleLang = pickLanguage(preferred, [&](int i) { return !name(i).empty(); });
+    if (titleLang >= 0) {
+        out.name = name(titleLang);
+        out.publisher = publisher(titleLang);
+    }
+    out.version = toWideTrimmed(cString(nacp, 0x3060, 0x10));
+}
+
 void readControl(Context& ctx, const Nca& nca, const std::vector<int>& preferred, Title& out) {
     if (nca.sections.empty()) fail("BAD_NCA");
     const Section* sec = &nca.sections[0];
@@ -682,17 +696,7 @@ void readControl(Context& ctx, const Nca& nca, const std::vector<int>& preferred
     auto nacpFile = files.find("control.nacp");
     if (nacpFile == files.end() || nacpFile->second.size < 0x3070) fail("NO_NACP");
     Bytes nacp = view.read(nacpFile->second.offset, static_cast<size_t>(std::min<uint64_t>(nacpFile->second.size, 0x4000)));
-
-    auto name = [&](int i) { return toWideTrimmed(cString(nacp, static_cast<size_t>(i) * 0x300, 0x200)); };
-    auto publisher = [&](int i) { return toWideTrimmed(cString(nacp, static_cast<size_t>(i) * 0x300 + 0x200, 0x100)); };
-    for (int i = 0; i < 16; ++i)
-        if (!name(i).empty()) out.all.push_back({i, name(i), publisher(i)});
-    int titleLang = pickLanguage(preferred, [&](int i) { return !name(i).empty(); });
-    if (titleLang >= 0) {
-        out.name = name(titleLang);
-        out.publisher = publisher(titleLang);
-    }
-    out.version = toWideTrimmed(cString(nacp, 0x3060, 0x10));
+    readNacp(nacp, preferred, out);
 
     auto icon = [&](int i) -> const RomFile* {
         auto it = files.find(std::string("icon_") + kLanguages[i] + ".dat");
@@ -756,18 +760,78 @@ bool endsWithNoCase(const std::wstring& s, const wchar_t* suffix) {
 
 bool isKeyError(const Fail& f) { return !std::strcmp(f.code, "MISSING_KEY") || !std::strcmp(f.code, "NO_KEYS"); }
 
-void readTitleImpl(const std::wstring& path, const std::wstring& keysDir, const std::vector<int>& languages, Title& out) {
-    Context ctx;
+void loadKeys(Context& ctx, const std::wstring& keysDir) {
     ctx.keys.dir = keysDir;
     if (keysDir.empty() || !loadKeyFile(joinPath(keysDir, L"prod.keys"), ctx.keys.prod) || ctx.keys.prod.empty())
         fail("NO_KEYS");
+}
 
+void readTitleFrom(Context& ctx, const std::vector<int>& languages, Title& out);
+
+void readTitleImpl(const std::wstring& path, const std::wstring& keysDir, const std::vector<int>& languages, Title& out) {
+    Context ctx;
+    loadKeys(ctx, keysDir);
     if (!openFileView(path, ctx.file)) fail("FILE_ERROR");
     ctx.entries = openContainer(ctx.file);
     for (const Entry& e : ctx.entries)
         if (e.offset > ctx.file.size || e.size > ctx.file.size - e.offset) fail("BAD_FORMAT");
 
     out.packed = packedKind(ctx.file, ctx.entries);
+    readTitleFrom(ctx, languages, out);
+}
+
+// The files of a folder (loose NCAs and the tickets beside them) as one view, one entry per
+// file at its own place in it, so that the reader of a container reads them as it reads an
+// .nsp. Returns the name of the program NCA in `program` (the biggest when there are several;
+// none when no header can be read).
+void readTitleFilesImpl(const std::vector<std::wstring>& files, const std::wstring& keysDir,
+                        const std::vector<int>& languages, Title& out, std::wstring& program) {
+    Context ctx;
+    loadKeys(ctx, keysDir);
+    struct Part {
+        uint64_t base;
+        View view;
+    };
+    auto parts = std::make_shared<std::vector<Part>>();
+    uint64_t end = 0;
+    for (const std::wstring& f : files) {
+        View v;
+        if (!openFileView(f, v)) fail("FILE_ERROR");
+        Entry e;
+        const size_t slash = f.find_last_of(L"\\/");
+        for (wchar_t c : f.substr(slash == std::wstring::npos ? 0 : slash + 1))
+            e.name += c < 0x80 ? static_cast<char>(c) : '?';
+        e.offset = end;
+        e.size = v.size;
+        parts->push_back({end, v});
+        ctx.entries.push_back(e);
+        end = addChecked(end, v.size, "BAD_FORMAT");
+    }
+    ctx.file.size = end;
+    ctx.file.rd = [parts](uint64_t off, uint8_t* dst, size_t len) {
+        // (A read never crosses from one file into the next: each is read within its entry.)
+        auto it = std::upper_bound(parts->begin(), parts->end(), off, [](uint64_t o, const Part& p) { return o < p.base; });
+        if (it == parts->begin()) fail("BAD_FORMAT");
+        --it;
+        it->view.read(off - it->base, dst, len);
+    };
+    readTitleFrom(ctx, languages, out);
+    uint64_t best = 0;
+    for (size_t i = 0; i < ctx.entries.size(); ++i) {
+        const Entry& e = ctx.entries[i];
+        const std::string n = lowerAscii(e.name);
+        if (!endsWith(n, ".nca") || endsWith(n, ".cnmt.nca") || e.size < best) continue;
+        try {
+            if (openNca(ctx, e).contentType != kContentProgram) continue;
+        } catch (const Fail&) {
+            continue;
+        }
+        best = e.size;
+        program = files[i];
+    }
+}
+
+void readTitleFrom(Context& ctx, const std::vector<int>& languages, Title& out) {
 
     std::vector<const Entry*> ncas, metaNcas;
     for (const Entry& e : ctx.entries) {
@@ -912,6 +976,60 @@ std::vector<int> LanguageOrder(int index) {
 
 int PickLanguage(const std::vector<int>& order, const std::vector<int>& available) {
     return pickLanguage(order, [&](int i) { return std::find(available.begin(), available.end(), i) != available.end(); });
+}
+
+const char* LanguageName(int index) {
+    return index >= 0 && index < 16 ? kLanguages[index] : nullptr;
+}
+
+bool ReadNacp(const uint8_t* data, size_t size, const std::vector<int>& languages, Title& out) {
+    if (!data || size < 0x3070) return false;
+    try {
+        Title t;
+        readNacp(Bytes(data, data + std::min<size_t>(size, 0x4000)), languages, t);
+        out.all = std::move(t.all);
+        out.name = std::move(t.name);
+        out.publisher = std::move(t.publisher);
+        out.version = std::move(t.version);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::string NpdmTitleId(const uint8_t* data, size_t size) {
+    // "META" header (0x80 bytes): the ACI0 part's offset and size at 0x70 and 0x74; ACI0 has
+    // its magic at 0 and the program id at 0x10.
+    if (!data || size < 0x80 || std::memcmp(data, "META", 4) != 0) return {};
+    const uint64_t at = rd32(data + 0x70), len = rd32(data + 0x74);
+    if (len < 0x18 || at > size || len > size - at || std::memcmp(data + at, "ACI0", 4) != 0) return {};
+    const uint64_t id = rd64(data + at + 0x10);
+    return id ? hex64(id) : std::string();
+}
+
+bool ReadTitleFiles(const std::vector<std::wstring>& files, const std::wstring& keysDir,
+                    const std::vector<int>& languages, Title& out, std::wstring& program, std::string& err) {
+    try {
+        err.clear();
+        program.clear();
+        Title t;
+        std::wstring p;
+        readTitleFilesImpl(files, keysDir, languages, t, p);
+        out = std::move(t);
+        program = std::move(p);
+        return true;
+    } catch (const Fail& f) {
+        try {
+            err = f.code;
+        } catch (...) {
+        }
+    } catch (...) {
+        try {
+            err = "INTERNAL";
+        } catch (...) {
+        }
+    }
+    return false;
 }
 
 bool ReadTitle(const std::wstring& file, const std::wstring& keysDir, const std::vector<int>& languages, Title& out,

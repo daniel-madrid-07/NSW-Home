@@ -144,6 +144,16 @@ struct Config {
 };
 extern Config cfg;
 
+// Game::packed of an unpacked game: a folder in a game folder that holds a dump taken out of
+// its .nsp / .xci (ScanLibrary finds them).
+//   kLooseExefs      the code as the emulators load it (main, main.npdm, rtld, sdk, subsdk*), in
+//                    the folder or in its exefs\, and no RomFS beside it; `file` is that "main"
+//   kLooseRomfsFile  the same with the RomFS as one file (*.romfs, *.istorage) beside main
+//   kLooseRomfsDir   the same with the RomFS as a folder (romfs\)
+//   kLooseNcas       a folder of the NCAs themselves; `file` is the program NCA
+enum { kLooseExefs = 5, kLooseRomfsFile = 6, kLooseRomfsDir = 7, kLooseNcas = 8 };
+inline bool IsLoose(int packed) { return packed >= kLooseExefs && packed <= kLooseNcas; }
+
 struct Game {
     std::string id; // title ID, "file:<path>" when it could not be read, or a PcGame's id
     bool pc = false; // a program of this system: started directly, no emulator (`file` is the program)
@@ -168,6 +178,7 @@ struct Game {
     // way that could not be told; 2 yes, with at least one single-stream ("solid") entry.
     // 3 and 4: not a compressed dump but a container of a decrypted one, NUP (.nup) and NX
     // (.nx), read by nupnx.h without keys; the game's updates and DLC are inside it.
+    // 5 to 8 (kLooseExefs...): not a file but a folder, an unpacked game (see kLooseExefs).
     // Not every emulator opens these: see EmuOpensPacked.
     int packed = 0;
     gfx::Img icon;
