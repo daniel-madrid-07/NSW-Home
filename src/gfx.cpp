@@ -1,7 +1,12 @@
 #include "gfx.h"
 #include <d2d1helper.h>
+#include <d2d1_1.h>
+#include <d2d1_1helper.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
+#include <timeapi.h>
 #include <wrl/client.h>
 #include <map>
 #include <cmath>
@@ -11,6 +16,8 @@
 #include <thread>
 
 using Microsoft::WRL::ComPtr;
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
 
 namespace gfx {
 
@@ -58,6 +65,7 @@ static const std::wstring& Filtered(const std::wstring& s) {
 }
 static float viewZoom = 1.0f, viewX = W / 2, viewY = H / 2;
 void ReleaseTextResources();
+void ReleaseWindowTarget();
 
 Color rgb(uint32_t hex, float a) {
     return {((hex >> 16) & 255) / 255.0f, ((hex >> 8) & 255) / 255.0f, (hex & 255) / 255.0f, a};
@@ -131,9 +139,7 @@ void Shutdown() {
         aheadQuit = false;
         aheadQueue.clear();
     }
-    brush.Reset();
-    rt.Reset();
-    hwndRt.Reset();
+    ReleaseWindowTarget();
     offscreen.Reset();
     wic.Reset();
     dw.Reset();
@@ -277,27 +283,6 @@ void SetView(float zoom, float cx, float cy) {
     viewY = cy;
 }
 
-static bool CreateWindowTarget() {
-    RECT rc;
-    GetClientRect(window, &rc);
-    D2D1_SIZE_U size = D2D1::SizeU(rc.right - rc.left, rc.bottom - rc.top);
-    // Fixed 96 DPI: the design space is scaled by hand, so D2D must not
-    // apply the monitor DPI a second time.
-    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
-        96.0f, 96.0f);
-    hwndRt.Reset();
-    brush.Reset();
-    if (FAILED(d2d->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(window, size),
-                                           hwndRt.GetAddressOf())))
-        return false;
-    rt = hwndRt;
-    rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), brush.GetAddressOf());
-    generation++;
-    Fit(static_cast<float>(size.width), static_cast<float>(size.height));
-    return true;
-}
-
 void SetOverscan(float fraction) {
     fraction = (std::max)(0.5f, (std::min)(1.0f, fraction));
     if (fraction == overscan) return;
@@ -305,16 +290,7 @@ void SetOverscan(float fraction) {
     if (fitW > 0) Fit(fitW, fitH);
 }
 
-bool AttachWindow(HWND hwnd) {
-    window = hwnd;
-    return CreateWindowTarget();
-}
-
-void Resize(UINT w, UINT h) {
-    if (!hwndRt || w == 0 || h == 0) return;
-    hwndRt->Resize(D2D1::SizeU(w, h));
-    Fit(static_cast<float>(w), static_cast<float>(h));
-}
+#include "gfx_window.inc"
 
 bool AttachOffscreen(UINT w, UINT h) {
     if (FAILED(wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad,
@@ -391,15 +367,6 @@ void Begin(Color clear) {
     rt->SetTransform(ViewBase());
     xformStack.clear();
     Rect(-sideRoom, 0, W + 2 * sideRoom, H, clear);
-}
-
-bool End() {
-    HRESULT hr = rt->EndDraw();
-    if (hr == D2DERR_RECREATE_TARGET && window) {
-        CreateWindowTarget();
-        return false;
-    }
-    return SUCCEEDED(hr);
 }
 
 void ToDesign(int px, int py, float& x, float& y) {
