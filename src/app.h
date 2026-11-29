@@ -430,6 +430,7 @@ bool LaunchCovering();
 // Show the game's picture now, without waiting for it to settle. (The
 // emulator's own window is never shown.)
 void RevealGame();
+bool DropLaunchScreen(); // Home on the launch screen: show the game once its window is up
 void CloseGame();
 void RescanAsync();
 void SetFullscreen(bool on);

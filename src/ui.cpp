@@ -19142,7 +19142,12 @@ void OnGameExit(const std::string& id, bool quick) {
 
 void OnHomePressed() {
     if (A11yHome()) return; // the first of two presses, or the second: the zoom's
-    if (LaunchCovering()) return; // nothing to go back from yet
+    // Nothing to go back from yet; once the emulator's window is up, Home
+    // takes the launch screen away (main.cpp, DropLaunchScreen).
+    if (LaunchCovering()) {
+        DropLaunchScreen();
+        return;
+    }
     if (PcHome()) return;
     if (WebHome()) return; // the web page closes the console's way
     PlaySfx(Sfx::Home);

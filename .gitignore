@@ -18,6 +18,7 @@ ref/
 local/
 # A data folder made by a test run in the project (NSWHOME_DATA)
 data/
+data_standin/
 # Editors and tools
 .vscode/
 .vs/
