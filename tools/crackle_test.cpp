@@ -1,0 +1,226 @@
+// tools/crackle_test: issue #13 (menu sounds crackle while browsing).
+// The Windows mixer's voice rules (main.cpp: DecodeClip, MixInto, PlaySfx's
+// overlap rules, copied without the locks) feed a simulated 48 kHz waveOut
+// device, with the mixer thread held up now and then as a busy PC or a late
+// HDMI driver does. The queue policy is the real one (src/mixqueue.h);
+// `--old` uses the 0.3.2 queue instead (4 fixed buffers of 10 ms, no fade).
+//
+//   crackle_test [--old] [wav-dir]      exit 1 when a check fails
+//
+// Checks: with exact timing no underrun and latency at most 40 ms (as 0.3.2); with the
+// thread late by 20-50 ms, the device runs dry at most 3 times in 8 s (the
+// queue learns), and no sound is cut more than 3 times.
+#include "../src/mixqueue.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <random>
+#include <string>
+#include <vector>
+using namespace std;
+constexpr int kMixRate = 48000;
+constexpr size_t kMaxVoices = 16;
+constexpr double kSameInstantMs = 12;
+struct Note { float freq, start, len, vol; };
+vector<uint8_t> Synth(const vector<Note>& notes) {
+    const int rate = 44100; float total = 0;
+    for (auto& n : notes) total = max(total, n.start + n.len);
+    int count = (int)(total * rate); vector<float> mixBuf(count, 0.0f);
+    for (auto& n : notes) {
+        int s0 = (int)(n.start * rate), len = (int)(n.len * rate);
+        for (int i = 0; i < len && s0 + i < count; i++) {
+            float t = (float)i / rate;
+            float env = min(1.0f, t / 0.004f) * expf(-t * 5.0f / n.len);
+            mixBuf[s0 + i] += sinf(6.2831853f * n.freq * t) * env * n.vol;
+        }
+    }
+    vector<uint8_t> wav(44 + count * 2);
+    auto put32 = [&](int o, uint32_t v) { memcpy(&wav[o], &v, 4); };
+    auto put16 = [&](int o, uint16_t v) { memcpy(&wav[o], &v, 2); };
+    memcpy(&wav[0], "RIFF", 4); put32(4, 36 + count * 2); memcpy(&wav[8], "WAVEfmt ", 8);
+    put32(16, 16); put16(20, 1); put16(22, 1); put32(24, rate); put32(28, rate * 2); put16(32, 2); put16(34, 16);
+    memcpy(&wav[36], "data", 4); put32(40, count * 2);
+    for (int i = 0; i < count; i++) { float v = max(-1.0f, min(1.0f, mixBuf[i])); put16(44 + i * 2, (uint16_t)(int16_t)(v * 32000)); }
+    return wav;
+}
+struct Clip { vector<int16_t> pcm; };
+bool DecodeClip(const vector<uint8_t>& w, Clip& clip) {
+    clip.pcm.clear();
+    uint16_t channels = 0, bits = 0, format = 0; uint32_t rate = 0; const uint8_t* data = nullptr; size_t dataLen = 0;
+    for (size_t at = 12; at + 8 <= w.size();) {
+        uint32_t len; memcpy(&len, &w[at + 4], 4); const size_t body = at + 8;
+        if (len > w.size() - body) len = (uint32_t)(w.size() - body);
+        if (!memcmp(&w[at], "fmt ", 4) && len >= 16) { memcpy(&format, &w[body], 2); memcpy(&channels, &w[body + 2], 2); memcpy(&rate, &w[body + 4], 4); memcpy(&bits, &w[body + 14], 2); }
+        else if (!memcmp(&w[at], "data", 4)) { data = w.data() + body; dataLen = len; }
+        at = body + len + (len & 1);
+    }
+    if (!data || format != 1 || bits != 16) return false;
+    const size_t frames = dataLen / (2u * channels);
+    auto sample = [&](size_t f, int ch) { int16_t v; memcpy(&v, data + (f * channels + (channels == 2 ? ch : 0)) * 2, 2); return v; };
+    const size_t outFrames = (size_t)((uint64_t)frames * kMixRate / rate);
+    clip.pcm.resize(outFrames * 2);
+    for (size_t i = 0; i < outFrames; i++) {
+        const uint64_t num = (uint64_t)i * rate;
+        const size_t a = min(frames - 1, (size_t)(num / kMixRate)), b = min(frames - 1, a + 1);
+        const float f = (float)(num % kMixRate) / kMixRate;
+        for (int ch = 0; ch < 2; ch++) { const float va = sample(a, ch), vb = sample(b, ch); clip.pcm[i * 2 + ch] = (int16_t)lroundf(va + (vb - va) * f); }
+    }
+    return true;
+}
+struct Voice { const Clip* clip; size_t pos; long long wait; float gain, step; bool mono; int id; unsigned press; double born; };
+vector<Voice> voices; Clip clips[8]; unsigned sfxPress = 0;
+void MixInto(int16_t* dst, int frames) {
+    static vector<float> sum; static float level = 1.0f;
+    sum.assign((size_t)frames * 2, 0.0f);
+    for (size_t v = 0; v < voices.size();) {
+        Voice& vc = voices[v]; const auto& pcm = vc.clip->pcm; const size_t len = pcm.size() / 2; bool done = false;
+        for (int i = 0; i < frames && !done; i++) {
+            if (vc.wait > 0) { vc.wait--; continue; }
+            if (vc.pos >= len) break;
+            int l = pcm[vc.pos * 2], r = pcm[vc.pos * 2 + 1];
+            if (vc.mono) l = r = (l + r) / 2;
+            sum[(size_t)i * 2] += (float)l * vc.gain; sum[(size_t)i * 2 + 1] += (float)r * vc.gain;
+            vc.pos++;
+            if (vc.step > 0) { vc.gain -= vc.step; done = vc.gain <= 0; }
+        }
+        if (done || vc.pos >= len) voices.erase(voices.begin() + v); else v++;
+    }
+    const float full = 32767.0f, back = 1.0f / (0.2f * kMixRate);
+    for (size_t i = 0; i + 1 < sum.size(); i += 2) {
+        const float l = sum[i], r = sum[i + 1]; const float peak = max(fabsf(l), fabsf(r));
+        if (peak * level > full) level = full / peak;
+        dst[i] = (int16_t)max(-32767L, min(32767L, lroundf(l * level)));
+        dst[i + 1] = (int16_t)max(-32767L, min(32767L, lroundf(r * level)));
+        level = min(1.0f, level + back);
+    }
+}
+void PlaySfx(int id, double t) {
+    for (size_t v = 0; v < voices.size();) {
+        Voice& o = voices[v];
+        if (o.step <= 0 && o.press == sfxPress && t - o.born < kSameInstantMs) {
+            if (o.pos == 0) { voices.erase(voices.begin() + v); continue; }
+            o.step = 1.0f / (0.002f * kMixRate);
+        } else if (o.step <= 0 && o.id == id && o.clip->pcm.size() / 2 > kMixRate / 4) o.step = 1.0f / (0.010f * kMixRate);
+        v++;
+    }
+    size_t sounding = 0; for (auto& o : voices) sounding += o.step <= 0;
+    for (size_t v = 0; v < voices.size() && sounding >= kMaxVoices; v++) {
+        if (voices[v].step > 0) continue;
+        sounding--;
+        if (voices[v].pos == 0) voices.erase(voices.begin() + v--); else voices[v].step = 1.0f / (0.002f * kMixRate);
+    }
+    voices.push_back({&clips[id], 0, 0, 1.0f, 0.0f, false, id, sfxPress, t});
+}
+void writeWav(const string& p, const vector<int16_t>& s) {
+    FILE* f = fopen(p.c_str(), "wb");
+    if (!f) return;
+    uint32_t bytes = (uint32_t)s.size() * 2, riff = 36 + bytes, rate = kMixRate, bps = kMixRate * 4;
+    uint8_t h[44] = {'R','I','F','F',0,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,2,0,0,0,0,0,0,0,0,0,4,0,16,0,'d','a','t','a',0,0,0,0};
+    memcpy(h + 4, &riff, 4); memcpy(h + 24, &rate, 4); memcpy(h + 28, &bps, 4); memcpy(h + 40, &bytes, 4);
+    fwrite(h, 1, 44, f); fwrite(s.data(), 1, bytes, f); fclose(f);
+}
+
+struct Result { long underruns = 0, dryMs = 0, cuts = 0; double maxD2 = 0, meanQueueMs = 0, maxQueueMs = 0; vector<int16_t> out; };
+
+// One run. Time goes by in 1 ms ticks (48 frames). The device plays its queue
+// and plays silence when it is empty; every finished buffer sets the event.
+// The thread wakes 1 ms after the event, or after its 5 ms timeout rounded up
+// to the 15.6 ms timer tick, never inside a stall (it wakes at its end).
+Result Run(bool oldQueue, const vector<pair<double, int>>& presses, const vector<pair<double, double>>& stalls, double endMs) {
+    const int chunk = oldQueue ? 480 : mixq::kChunk;
+    mixq::Policy pol;
+    voices.clear(); sfxPress = 0;
+    Result r;
+    deque<vector<int16_t>> q; size_t playPos = 0;
+    size_t pi = 0; bool eventSet = false, dry = false, fadeNext = false; double eventAt = 0, lastWake = 0;
+    auto inStall = [&](double t) { for (auto& s : stalls) if (t >= s.first && t < s.second) return true; return false; };
+    auto mixOne = [&](bool fade) { vector<int16_t> b(chunk * 2); MixInto(b.data(), chunk); if (fade) mixq::FadeIn(b.data(), chunk); q.push_back(move(b)); };
+    for (int i = 0; i < (oldQueue ? 4 : pol.target); i++) mixOne(false);
+    pol.Start(0);
+    double queueSum = 0; long ticks = 0;
+    for (double t = 0; t < endMs; t += 1) {
+        // the UI thread asks for sounds at their own time
+        while (pi < presses.size() && presses[pi].first <= t) { sfxPress++; PlaySfx(presses[pi].second, presses[pi].first); pi++; }
+        // the thread
+        const bool wakeEvent = eventSet && t >= eventAt + 1, wakeTimeout = t >= lastWake + 16;
+        if ((wakeEvent || wakeTimeout) && !inStall(t)) {
+            eventSet = false; lastWake = t;
+            const int queued = (int)q.size();
+            if (oldQueue) {
+                for (int i = queued; i < 4; i++) mixOne(false);
+            } else {
+                bool fade = pol.Observe(queued, t) || fadeNext;
+                fadeNext = false;
+                for (int i = queued; i < pol.target; i++) { mixOne(fade); fade = false; }
+            }
+        }
+        size_t qf = 0; for (auto& b : q) qf += b.size() / 2; qf -= playPos;
+        queueSum += qf * 1000.0 / kMixRate; ticks++; r.maxQueueMs = max(r.maxQueueMs, qf * 1000.0 / kMixRate);
+        // the device plays 1 ms
+        for (int f = 0; f < kMixRate / 1000; f++) {
+            if (q.empty()) {
+                if (!dry) { r.underruns++; if (!r.out.empty() && abs(r.out[r.out.size() - 2]) > 64) r.cuts++; }
+                dry = true;
+                r.out.push_back(0); r.out.push_back(0);
+                if (f == 0) r.dryMs++;
+                continue;
+            }
+            if (dry) { dry = false; if (oldQueue && abs(q.front()[playPos * 2]) > 64) r.cuts++; }
+            r.out.push_back(q.front()[playPos * 2]); r.out.push_back(q.front()[playPos * 2 + 1]);
+            if (++playPos * 2 >= q.front().size()) { q.pop_front(); playPos = 0; eventSet = true; eventAt = t; }
+        }
+    }
+    r.meanQueueMs = queueSum / ticks;
+    for (size_t i = 2; i < r.out.size() / 2; i++)
+        r.maxD2 = max(r.maxD2, fabs((double)r.out[i * 2] - 2 * r.out[(i - 1) * 2] + r.out[(i - 2) * 2]));
+    return r;
+}
+
+int main(int argc, char** argv) {
+    bool oldQueue = false; string dir;
+    for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--old")) oldQueue = true; else dir = argv[i]; }
+    vector<vector<uint8_t>> w = {
+        Synth({{1400, 0, 0.045f, 0.22f}}),                             // Move
+        Synth({{880, 0, 0.07f, 0.25f}, {1320, 0.05f, 0.12f, 0.25f}}), // Ok
+        Synth({{700, 0, 0.06f, 0.22f}, {470, 0.045f, 0.11f, 0.22f}}), // Back
+        Synth({{170, 0, 0.11f, 0.4f}}),                                // Bump
+    };
+    for (size_t i = 0; i < w.size(); i++) DecodeClip(w[i], clips[i]);
+    auto schedule = [&](unsigned seed, double gapLo, double gapHi, double secs) {
+        mt19937 rng(seed); uniform_real_distribution<double> g(gapLo, gapHi); uniform_int_distribution<int> k(0, 99);
+        vector<pair<double, int>> s;
+        for (double t = 100; t < secs * 1000; t += g(rng)) { int x = k(rng); s.push_back({t, x < 75 ? 0 : x < 85 ? 3 : x < 93 ? 1 : 2}); }
+        return s;
+    };
+    struct Scen { const char* name; vector<pair<double, int>> presses; double every, lo, hi; };
+    const vector<Scen> sc = {
+        {"browse_normal", schedule(1, 60, 140, 8), 0, 0, 0},
+        {"browse_fast", schedule(2, 25, 60, 8), 0, 0, 0},
+        {"browse_mash", schedule(3, 8, 20, 4), 0, 0, 0},
+        {"fast_stall20", schedule(2, 25, 60, 8), 250, 20, 20},
+        {"fast_stall35", schedule(2, 25, 60, 8), 250, 35, 35},
+        {"fast_stall50", schedule(2, 25, 60, 8), 250, 50, 50},
+        {"fast_stall20_50", schedule(2, 25, 60, 8), 150, 20, 50},
+    };
+    int fails = 0;
+    printf("queue: %s\n", oldQueue ? "0.3.2 (4 x 10 ms, fixed)" : "mixqueue.h (5 ms buffers, adaptive)");
+    for (const Scen& s : sc) {
+        mt19937 rng(7); uniform_real_distribution<double> d(s.lo, s.hi);
+        vector<pair<double, double>> st;
+        const double end = s.presses.back().first + 1000;
+        if (s.every > 0) for (double t = 200; t < end; t += s.every) { double x = d(rng); st.push_back({t, t + x}); }
+        Result r = Run(oldQueue, s.presses, st, end);
+        bool ok;
+        if (st.empty()) ok = r.underruns == 0 && r.meanQueueMs <= 40;
+        else ok = r.underruns <= 3 && r.cuts <= 3;
+        fails += !ok;
+        printf("%-16s %s underruns=%ld dryMs=%ld cuts=%ld maxD2=%.0f queueMs mean=%.1f max=%.1f\n",
+               s.name, ok ? "ok  " : "FAIL", r.underruns, r.dryMs, r.cuts, r.maxD2, r.meanQueueMs, r.maxQueueMs);
+        if (!dir.empty()) writeWav(dir + "/" + s.name + (oldQueue ? "_old" : "_new") + ".wav", r.out);
+    }
+    printf("%s\n", fails ? "FAILED" : "all ok");
+    return fails ? 1 : 0;
+}

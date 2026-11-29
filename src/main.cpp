@@ -6,6 +6,7 @@
 #include "friends.h"
 #include "fwfont.h"
 #include "fwsound.h"
+#include "mixqueue.h"
 #include "wincap.h"
 #include "ryucfg.h"
 #include "update.h"
@@ -209,21 +210,23 @@ void InitSounds() {
 // stored; only when several loud sounds add up to more than full scale is the
 // whole mix turned down for a moment instead of clipping.
 //
-// 4 buffers of 10 ms are queued, so a sound starts 30 to 40 ms after it is
-// asked for, the same for every press (quick typing keeps its rhythm). The
-// stream is closed after kIdleCloseMs of silence, so that nothing is held open
-// while the menu sits there, and opened again by the next sound on whatever
-// the default device then is; a device that stops taking sound (unplugged) is
-// let go and tried again kRetryMs later.
+// Buffers of 5 ms are queued, 6 of them (30 ms) on a device that keeps time,
+// more on one that is late now and then (mixqueue.h; issue #13: a 40 ms queue
+// ran dry mid-sound on late HDMI audio and crackled). The thread runs as an
+// MMCSS audio thread. The stream is kept open, playing silence, for
+// kIdleCloseMs after the last sound, so that browsing with pauses does not
+// restart it (HDMI sinks pop or resync on every reopen), and opened again by
+// the next sound on whatever the default device then is; a device that stops
+// taking sound (unplugged) is let go and tried again kRetryMs later.
 //
 // Two sounds asked for by the same press (a key's click and then the "no
 // more" thud, a button's click and then the box it opens) are one sound to
 // the ear: the later one takes the earlier one's place, as it always did.
 
-constexpr int kMixRate = 48000, kMixChunk = 480, kMixBuffers = 4;
+constexpr int kMixRate = 48000, kMixChunk = mixq::kChunk, kMixBuffers = mixq::kMaxQueued;
 constexpr size_t kMaxVoices = 16;
 constexpr double kSameInstantMs = 12;
-constexpr ULONGLONG kIdleCloseMs = 3000, kStallMs = 1000, kRetryMs = 1000;
+constexpr ULONGLONG kIdleCloseMs = 60000, kStallMs = 1000, kRetryMs = 1000;
 constexpr int kSfxCount = static_cast<int>(Sfx::Count);
 // In the enum's order; --shotsound writes them.
 const char* const kSfxName[] = {"Move",     "Ok",     "Back",     "Bump",     "Launch",   "Error", "Home", "MoveGame", "Resume",
@@ -369,6 +372,15 @@ DWORD WINAPI MixRun(void*) {
     static int16_t buf[kMixBuffers][kMixChunk * 2];
     HWAVEOUT out = nullptr;
     ULONGLONG retryAt = 0, lastDone = 0, lastVoice = 0;
+    mixq::Policy queue;
+    // An audio thread to the scheduler (MMCSS), so it is not left waiting behind busy ones.
+    if (HMODULE avrt = LoadLibraryW(L"avrt.dll")) {
+        using AvSet = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+        if (auto set = reinterpret_cast<AvSet>(reinterpret_cast<void*>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW")))) {
+            DWORD task = 0;
+            set(L"Audio", &task);
+        }
+    }
     auto closeDevice = [&](bool trouble) {
         if (!out) return;
         waveOutReset(out);
@@ -384,8 +396,9 @@ DWORD WINAPI MixRun(void*) {
         voices.clear(); // nothing asked for now may sound later
         LeaveCriticalSection(&mixLock);
     };
-    auto feed = [&](int i) {
+    auto feed = [&](int i, bool fadeIn) {
         MixInto(buf[i], kMixChunk);
+        if (fadeIn) mixq::FadeIn(buf[i], kMixChunk);
         hdr[i] = {};
         hdr[i].lpData = reinterpret_cast<LPSTR>(buf[i]);
         hdr[i].dwBufferLength = sizeof buf[i];
@@ -431,17 +444,27 @@ DWORD WINAPI MixRun(void*) {
                 if (vc.pos == 0) vc.wait = static_cast<long long>((vc.born - first) * kMixRate / 1000.0);
             LeaveCriticalSection(&mixLock);
             bool ok = true;
-            for (int i = 0; i < kMixBuffers && ok; i++) ok = feed(i);
+            for (int i = 0; i < queue.target && ok; i++) ok = feed(i, false);
             if (!ok) closeDevice(true);
             lastDone = lastVoice = GetTickCount64();
+            queue.Start(static_cast<double>(lastDone));
             continue;
         }
-        bool ok = true;
-        for (int i = 0; i < kMixBuffers && ok; i++)
-            if (hdr[i].dwFlags & WHDR_DONE) {
-                waveOutUnprepareHeader(out, &hdr[i], sizeof(WAVEHDR));
-                ok = feed(i);
+        int queued = 0;
+        for (WAVEHDR& h : hdr)
+            if (h.dwFlags & WHDR_DONE) {
+                waveOutUnprepareHeader(out, &h, sizeof(WAVEHDR));
+                h = {};
                 lastDone = t;
+            } else if (h.dwFlags & WHDR_PREPARED) {
+                queued++;
+            }
+        bool ok = true, fadeIn = queue.Observe(queued, static_cast<double>(t));
+        for (int i = 0; i < kMixBuffers && ok && queued < queue.target; i++)
+            if (!(hdr[i].dwFlags & WHDR_PREPARED)) {
+                ok = feed(i, fadeIn);
+                fadeIn = false;
+                queued++;
             }
         // Buffers are queued and none comes back: the device is gone.
         if (!ok || t - lastDone > kStallMs) {
