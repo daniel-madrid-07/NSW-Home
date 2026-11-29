@@ -5,7 +5,7 @@
 
 #define AppName "NSW-Home"
 #ifndef AppVersion
-  #define AppVersion "0.3.4"
+  #define AppVersion "0.3.5"
 #endif
 
 [Setup]
