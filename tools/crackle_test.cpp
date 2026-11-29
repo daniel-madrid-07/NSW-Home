@@ -10,6 +10,7 @@
 // Checks: with exact timing no underrun and latency at most 40 ms (as 0.3.2); with the
 // thread late by 20-50 ms, the device runs dry at most 3 times in 8 s (the
 // queue learns), and no sound is cut more than 3 times.
+#define _CRT_SECURE_NO_WARNINGS
 #include "../src/mixqueue.h"
 #include <algorithm>
 #include <cmath>
@@ -72,31 +73,56 @@ bool DecodeClip(const vector<uint8_t>& w, Clip& clip) {
 }
 struct Voice { const Clip* clip; size_t pos; long long wait; float gain, step; bool mono; int id; unsigned press; double born; };
 vector<Voice> voices; Clip clips[8]; unsigned sfxPress = 0;
+// Copied verbatim from src/main.cpp (crackle_test.sh checks it); the lock is a no-op here.
+#define EnterCriticalSection(x) ((void)0)
+#define LeaveCriticalSection(x) ((void)0)
 void MixInto(int16_t* dst, int frames) {
-    static vector<float> sum; static float level = 1.0f;
-    sum.assign((size_t)frames * 2, 0.0f);
+    static std::vector<float> sum; // one thread mixes: the stream's, or the offline render
+    static float level = 1.0f;     // below 1 while a sum too loud for 16 bits is being held down
+    sum.assign(static_cast<size_t>(frames) * 2, 0.0f);
+    EnterCriticalSection(&mixLock);
     for (size_t v = 0; v < voices.size();) {
-        Voice& vc = voices[v]; const auto& pcm = vc.clip->pcm; const size_t len = pcm.size() / 2; bool done = false;
+        Voice& vc = voices[v];
+        const std::vector<int16_t>& pcm = vc.clip->pcm;
+        const size_t len = pcm.size() / 2;
+        bool done = false;
         for (int i = 0; i < frames && !done; i++) {
-            if (vc.wait > 0) { vc.wait--; continue; }
+            if (vc.wait > 0) {
+                vc.wait--;
+                continue;
+            }
             if (vc.pos >= len) break;
             int l = pcm[vc.pos * 2], r = pcm[vc.pos * 2 + 1];
             if (vc.mono) l = r = (l + r) / 2;
-            sum[(size_t)i * 2] += (float)l * vc.gain; sum[(size_t)i * 2 + 1] += (float)r * vc.gain;
+            sum[static_cast<size_t>(i) * 2] += static_cast<float>(l) * vc.gain;
+            sum[static_cast<size_t>(i) * 2 + 1] += static_cast<float>(r) * vc.gain;
             vc.pos++;
-            if (vc.step > 0) { vc.gain -= vc.step; done = vc.gain <= 0; }
+            if (vc.step > 0) {
+                vc.gain -= vc.step;
+                done = vc.gain <= 0;
+            }
         }
-        if (done || vc.pos >= len) voices.erase(voices.begin() + v); else v++;
+        if (done || vc.pos >= len) voices.erase(voices.begin() + static_cast<ptrdiff_t>(v));
+        else v++;
     }
+    LeaveCriticalSection(&mixLock);
+    // A sum within full scale is left exactly as it is. One above it brings
+    // the level of both channels down at once, just enough, and the level
+    // comes back over the next 0.2 s: no clipping, and no sound reshaped
+    // because of its own loudness.
     const float full = 32767.0f, back = 1.0f / (0.2f * kMixRate);
     for (size_t i = 0; i + 1 < sum.size(); i += 2) {
-        const float l = sum[i], r = sum[i + 1]; const float peak = max(fabsf(l), fabsf(r));
+        const float l = sum[i], r = sum[i + 1];
+        const float peak = (std::max)(l < 0 ? -l : l, r < 0 ? -r : r);
         if (peak * level > full) level = full / peak;
-        dst[i] = (int16_t)max(-32767L, min(32767L, lroundf(l * level)));
-        dst[i + 1] = (int16_t)max(-32767L, min(32767L, lroundf(r * level)));
-        level = min(1.0f, level + back);
+        dst[i] = static_cast<int16_t>((std::max)(-32767L, (std::min)(32767L, lroundf(l * level))));
+        dst[i + 1] = static_cast<int16_t>((std::max)(-32767L, (std::min)(32767L, lroundf(r * level))));
+        level = (std::min)(1.0f, level + back);
     }
 }
+#undef EnterCriticalSection
+#undef LeaveCriticalSection
+
 void PlaySfx(int id, double t) {
     for (size_t v = 0; v < voices.size();) {
         Voice& o = voices[v];
@@ -129,13 +155,15 @@ struct Result { long underruns = 0, dryMs = 0, cuts = 0; double maxD2 = 0, meanQ
 // and plays silence when it is empty; every finished buffer sets the event.
 // The thread wakes 1 ms after the event, or after its 5 ms timeout rounded up
 // to the 15.6 ms timer tick, never inside a stall (it wakes at its end).
-Result Run(bool oldQueue, const vector<pair<double, int>>& presses, const vector<pair<double, double>>& stalls, double endMs) {
+// burstMs > 0: the device takes its sound in bursts (HDMI on some GPUs, issue
+// #13): nothing for burstMs - 1 ms, then burstMs of sound at once.
+Result Run(bool oldQueue, const vector<pair<double, int>>& presses, const vector<pair<double, double>>& stalls, double endMs, int burstMs = 0) {
     const int chunk = oldQueue ? 480 : mixq::kChunk;
     mixq::Policy pol;
     voices.clear(); sfxPress = 0;
     Result r;
     deque<vector<int16_t>> q; size_t playPos = 0;
-    size_t pi = 0; bool eventSet = false, dry = false, fadeNext = false; double eventAt = 0, lastWake = 0;
+    size_t pi = 0; bool eventSet = false, dry = false; double eventAt = 0, lastWake = 0;
     auto inStall = [&](double t) { for (auto& s : stalls) if (t >= s.first && t < s.second) return true; return false; };
     auto mixOne = [&](bool fade) { vector<int16_t> b(chunk * 2); MixInto(b.data(), chunk); if (fade) mixq::FadeIn(b.data(), chunk); q.push_back(move(b)); };
     for (int i = 0; i < (oldQueue ? 4 : pol.target); i++) mixOne(false);
@@ -152,15 +180,15 @@ Result Run(bool oldQueue, const vector<pair<double, int>>& presses, const vector
             if (oldQueue) {
                 for (int i = queued; i < 4; i++) mixOne(false);
             } else {
-                bool fade = pol.Observe(queued, t) || fadeNext;
-                fadeNext = false;
+                bool fade = pol.Observe(queued, t);
                 for (int i = queued; i < pol.target; i++) { mixOne(fade); fade = false; }
             }
         }
         size_t qf = 0; for (auto& b : q) qf += b.size() / 2; qf -= playPos;
         queueSum += qf * 1000.0 / kMixRate; ticks++; r.maxQueueMs = max(r.maxQueueMs, qf * 1000.0 / kMixRate);
         // the device plays 1 ms
-        for (int f = 0; f < kMixRate / 1000; f++) {
+        const int take = burstMs <= 0 ? kMixRate / 1000 : (static_cast<long>(t) % burstMs == burstMs - 1 ? burstMs * kMixRate / 1000 : 0);
+        for (int f = 0; f < take; f++) {
             if (q.empty()) {
                 if (!dry) { r.underruns++; if (!r.out.empty() && abs(r.out[r.out.size() - 2]) > 64) r.cuts++; }
                 dry = true;
@@ -195,7 +223,7 @@ int main(int argc, char** argv) {
         for (double t = 100; t < secs * 1000; t += g(rng)) { int x = k(rng); s.push_back({t, x < 75 ? 0 : x < 85 ? 3 : x < 93 ? 1 : 2}); }
         return s;
     };
-    struct Scen { const char* name; vector<pair<double, int>> presses; double every, lo, hi; };
+    struct Scen { const char* name; vector<pair<double, int>> presses; double every, lo, hi; int burst = 0; };
     const vector<Scen> sc = {
         {"browse_normal", schedule(1, 60, 140, 8), 0, 0, 0},
         {"browse_fast", schedule(2, 25, 60, 8), 0, 0, 0},
@@ -204,6 +232,8 @@ int main(int argc, char** argv) {
         {"fast_stall35", schedule(2, 25, 60, 8), 250, 35, 35},
         {"fast_stall50", schedule(2, 25, 60, 8), 250, 50, 50},
         {"fast_stall20_50", schedule(2, 25, 60, 8), 150, 20, 50},
+        {"fast_burst20", schedule(2, 25, 60, 8), 0, 0, 0, 20},
+        {"fast_burst20_stall50", schedule(2, 25, 60, 8), 250, 50, 50, 20},
     };
     int fails = 0;
     printf("queue: %s\n", oldQueue ? "0.3.2 (4 x 10 ms, fixed)" : "mixqueue.h (5 ms buffers, adaptive)");
@@ -212,9 +242,9 @@ int main(int argc, char** argv) {
         vector<pair<double, double>> st;
         const double end = s.presses.back().first + 1000;
         if (s.every > 0) for (double t = 200; t < end; t += s.every) { double x = d(rng); st.push_back({t, t + x}); }
-        Result r = Run(oldQueue, s.presses, st, end);
+        Result r = Run(oldQueue, s.presses, st, end, s.burst);
         bool ok;
-        if (st.empty()) ok = r.underruns == 0 && r.meanQueueMs <= 40;
+        if (st.empty()) ok = r.underruns == 0 && r.meanQueueMs <= (s.burst ? 60 : 40);
         else ok = r.underruns <= 3 && r.cuts <= 3;
         fails += !ok;
         printf("%-16s %s underruns=%ld dryMs=%ld cuts=%ld maxD2=%.0f queueMs mean=%.1f max=%.1f\n",

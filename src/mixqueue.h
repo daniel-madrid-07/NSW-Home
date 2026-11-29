@@ -24,7 +24,7 @@ constexpr int kMaxQueued = 24;       // 120 ms
 constexpr int kGrowEmpty = 6;        // the device ran dry: +30 ms
 constexpr int kGrowLow = 2;          // at most kLowQueued left: +10 ms
 constexpr int kLowQueued = 1;
-constexpr double kCalmMs = 10000;    // this long without trouble: one buffer less
+constexpr double kCalmMs = 3000;     // this long without trouble: one buffer less
 constexpr int kFadeInFrames = 48;    // 1 ms
 
 struct Policy {

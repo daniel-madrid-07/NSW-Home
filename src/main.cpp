@@ -214,7 +214,8 @@ void InitSounds() {
 // more on one that is late now and then (mixqueue.h; issue #13: a 40 ms queue
 // ran dry mid-sound on late HDMI audio and crackled). The thread runs as an
 // MMCSS audio thread. The stream is kept open, playing silence, for
-// kIdleCloseMs after the last sound, so that browsing with pauses does not
+// kIdleCloseMs after the last sound (kIdleBehindMs when another program is in
+// front, at once when the default device changes), so that browsing with pauses does not
 // restart it (HDMI sinks pop or resync on every reopen), and opened again by
 // the next sound on whatever the default device then is; a device that stops
 // taking sound (unplugged) is let go and tried again kRetryMs later.
@@ -226,7 +227,11 @@ void InitSounds() {
 constexpr int kMixRate = 48000, kMixChunk = mixq::kChunk, kMixBuffers = mixq::kMaxQueued;
 constexpr size_t kMaxVoices = 16;
 constexpr double kSameInstantMs = 12;
-constexpr ULONGLONG kIdleCloseMs = 60000, kStallMs = 1000, kRetryMs = 1000;
+constexpr ULONGLONG kIdleCloseMs = 15000, kStallMs = 1000, kRetryMs = 1000;
+// Let go sooner when another program is in front (a game just launched may
+// want the device for itself) and look once a second whether the default
+// device changed, so sound follows a switch from HDMI to a headset.
+constexpr ULONGLONG kIdleBehindMs = 1000, kDeviceCheckMs = 1000;
 constexpr int kSfxCount = static_cast<int>(Sfx::Count);
 // In the enum's order; --shotsound writes them.
 const char* const kSfxName[] = {"Move",     "Ok",     "Back",     "Bump",     "Launch",   "Error", "Home", "MoveGame", "Resume",
@@ -373,14 +378,30 @@ DWORD WINAPI MixRun(void*) {
     HWAVEOUT out = nullptr;
     ULONGLONG retryAt = 0, lastDone = 0, lastVoice = 0;
     mixq::Policy queue;
+    HANDLE mmcss = nullptr;
+    HMODULE avrtDll = nullptr;
     // An audio thread to the scheduler (MMCSS), so it is not left waiting behind busy ones.
-    if (HMODULE avrt = LoadLibraryW(L"avrt.dll")) {
+    if (HMODULE avrt = avrtDll = LoadLibraryW(L"avrt.dll")) {
         using AvSet = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
         if (auto set = reinterpret_cast<AvSet>(reinterpret_cast<void*>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW")))) {
             DWORD task = 0;
-            set(L"Audio", &task);
+            mmcss = set(L"Audio", &task);
         }
     }
+    auto preferred = [] {
+        DWORD dev = WAVE_MAPPER, flags = 0;
+        constexpr UINT kPreferredGet = 0x2000 + 21; // DRVM_MAPPER_PREFERRED_GET
+        waveOutMessage(reinterpret_cast<HWAVEOUT>(static_cast<UINT_PTR>(WAVE_MAPPER)), kPreferredGet, reinterpret_cast<DWORD_PTR>(&dev),
+                       reinterpret_cast<DWORD_PTR>(&flags));
+        return dev;
+    };
+    auto inFront = [] {
+        DWORD pid = 0;
+        if (HWND w = GetForegroundWindow()) GetWindowThreadProcessId(w, &pid);
+        return pid == GetCurrentProcessId();
+    };
+    DWORD openedOn = WAVE_MAPPER;
+    ULONGLONG checkedAt = 0;
     auto closeDevice = [&](bool trouble) {
         if (!out) return;
         waveOutReset(out);
@@ -446,7 +467,8 @@ DWORD WINAPI MixRun(void*) {
             bool ok = true;
             for (int i = 0; i < queue.target && ok; i++) ok = feed(i, false);
             if (!ok) closeDevice(true);
-            lastDone = lastVoice = GetTickCount64();
+            lastDone = lastVoice = checkedAt = GetTickCount64();
+            openedOn = preferred();
             queue.Start(static_cast<double>(lastDone));
             continue;
         }
@@ -475,9 +497,20 @@ DWORD WINAPI MixRun(void*) {
         const bool any = !voices.empty();
         LeaveCriticalSection(&mixLock);
         if (any) lastVoice = t;
-        else if (t - lastVoice > kIdleCloseMs) closeDevice(false);
+        else if (t - lastVoice > kIdleCloseMs || (t - lastVoice > kIdleBehindMs && !inFront())) closeDevice(false);
+        if (out && t - checkedAt >= kDeviceCheckMs) {
+            checkedAt = t;
+            // A new default device: closed now, opened there by the next sound.
+            if (preferred() != openedOn) closeDevice(false);
+        }
     }
     closeDevice(false);
+    if (avrtDll) {
+        using AvRevert = BOOL(WINAPI*)(HANDLE);
+        if (auto revert = reinterpret_cast<AvRevert>(reinterpret_cast<void*>(GetProcAddress(avrtDll, "AvRevertMmThreadCharacteristics"))))
+            if (mmcss) revert(mmcss);
+        FreeLibrary(avrtDll);
+    }
     return 0;
 }
 

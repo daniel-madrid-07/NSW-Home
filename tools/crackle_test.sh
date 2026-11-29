@@ -7,6 +7,14 @@ set -e
 cd "$(dirname "$0")/.."
 B=build/crackle_test
 mkdir -p build
+# The MixInto in crackle_test.cpp must still be main.cpp's, byte for byte
+# (line endings aside).
+mixbody() { tr -d '\r' < "$1" | awk '/^void MixInto\(/{on=1} on{print} on&&/^}/{exit}'; }
+mixbody src/main.cpp > build/mix_main.txt
+mixbody tools/crackle_test.cpp > build/mix_test.txt
+if [ ! -s build/mix_main.txt ] || ! cmp -s build/mix_main.txt build/mix_test.txt; then
+  echo "crackle_test.cpp: MixInto differs from src/main.cpp, copy it again"; diff build/mix_main.txt build/mix_test.txt; exit 1
+fi
 if command -v cl >/dev/null 2>&1; then
   cl //nologo //std:c++17 //O2 //EHsc //W4 tools/crackle_test.cpp //Fe$B.exe //Fobuild/ >/dev/null
   EXE=$B.exe
