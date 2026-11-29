@@ -82,7 +82,24 @@ ULONGLONG gameReadyAt = 0;    // tick when the game was first seen drawing (the 
 ULONGLONG renderSince = 0;    // tick since which the emulator's render surface has been on screen without a break
 bool menuHiddenForGame = false; // the game has been shown; the launch screen is done
 const wchar_t* gameReadyChild = nullptr;
+// The launch screen went without the emulator's "drawing" signal (it never came
+// in time, or Home was pressed): until the signal is seen after all, a missing
+// picture does not mean the game has closed.
+bool revealedBlind = false;
+// How long the launch screen waits for that signal once the emulator's window
+// is up. An emulator whose window is laid out in a way not foreseen here would
+// otherwise leave only the launch screen on top of a running game (issue #16:
+// Lichii, before its layout was known).
+// Counted from the last sign of the emulator still busy (its window appearing,
+// a surface that came and went, a dialog of its), and never for a layout that
+// is known to give the signal (NoSignalFallback).
+constexpr ULONGLONG kNoSignalMs = 45000;
+ULONGLONG noSignalFrom = 0;
+bool launchDropAsked = false; // Home on the launch screen (DropLaunchScreen)
 HWND gameHwnd = nullptr;    // the emulator's main window, once found
+// The emulator's game-list window while the game is followed into a render
+// window of its own (RenderSurface): when that closes, the game is this again.
+HWND gameMainHwnd = nullptr;
 bool gamePc = false;        // what is running is a PC game, not an emulator (see "PC games" below)
 HWND PcWindow(bool hidden);
 // Invisible window that owns the emulator's windows. An owned window gets no
@@ -672,6 +689,7 @@ void ApplyFullscreen(bool on) {
 struct FindCtx {
     DWORD pid;
     HWND found;
+    bool job = false; // also windows of processes the emulator started
 };
 
 // Big enough to be a main window rather than a helper or message window.
@@ -695,7 +713,7 @@ BOOL CALLBACK FindWindowProc(HWND h, LPARAM lp) {
     // appears, so only ever having seen it shown would mean never finding it.
     // It must have been shown at least once though (WS_CAPTION-less helper
     // windows that were never shown have no taskbar presence to care about).
-    if (!(pid == ctx->pid || InPcGame(pid)) || !LooksLikeMainWindow(h)) return TRUE;
+    if (!(pid == ctx->pid || (ctx->job && InPcGame(pid))) || !LooksLikeMainWindow(h)) return TRUE;
     if (!IsWindowVisible(h)) return TRUE;
     ctx->found = h;
     return FALSE;
@@ -705,8 +723,22 @@ BOOL CALLBACK FindWindowProc(HWND h, LPARAM lp) {
 // because from then on it spends most of its time hidden by us.
 HWND GameWindow() {
     if (gameHwnd && IsWindow(gameHwnd)) return gameHwnd;
+    // A render window of its own has closed: back to the game list's window,
+    // hidden by us, where no surface means the game has stopped.
+    if (gameMainHwnd && IsWindow(gameMainHwnd)) {
+        gameHwnd = gameMainHwnd;
+        gameMainHwnd = nullptr;
+        return gameHwnd;
+    }
+    gameMainHwnd = nullptr;
+    // The started process's own window first; one of a process it started
+    // (a start-up check, a launcher's emulator) only when it has none.
     FindCtx ctx = {gamePid, nullptr};
     EnumWindows(FindWindowProc, reinterpret_cast<LPARAM>(&ctx));
+    if (!ctx.found) {
+        ctx.job = true;
+        EnumWindows(FindWindowProc, reinterpret_cast<LPARAM>(&ctx));
+    }
     gameHwnd = ctx.found;
     // A PC game may have replaced the window that was remembered while the
     // menu had it hidden: then the one to show again is not visible.
@@ -921,7 +953,7 @@ void OnGameExited() {
     CloseHandle(gameProc);
     if (gameJob) CloseHandle(gameJob);
     gameProc = gameJob = nullptr;
-    gameHwnd = nullptr;
+    gameHwnd = gameMainHwnd = nullptr;
     gamePc = false;
     if (showHook) UnhookWinEvent(showHook);
     showHook = nullptr;
@@ -981,7 +1013,20 @@ BOOL CALLBACK ChildProc(HWND h, LPARAM lp) {
     wchar_t cls[96] = {};
     GetClassNameW(h, cls, ARRAYSIZE(cls));
     if (!wcsncmp(cls, ctx->prefix, wcslen(ctx->prefix)) && IsWindowVisible(h)) {
-        if (ctx->deep) {
+        if (ctx->deep && GetAncestor(h, GA_PARENT) == ctx->top) {
+            // Lichii (src/lichii/bootmanager.cpp, RenderWidget; main.cpp,
+            // AA_DontCreateNativeWidgetSiblings) gives only the surface a window
+            // of its own: it sits right in the main window (or in the render
+            // window, when that is a window of its own), with no native render
+            // window, central widget, loading screen or game list round it. It
+            // is shown only once the loading screen has gone. There the surface
+            // is a window with no children, of a game's size, and the only one
+            // showing in the main window.
+            RECT rc;
+            if (GetWindow(h, GW_CHILD) || !GetWindowRect(h, &rc) || rc.right - rc.left < 320 || rc.bottom - rc.top < 180) return TRUE;
+            for (HWND q = GetWindow(h, GW_HWNDFIRST); q; q = GetWindow(q, GW_HWNDNEXT))
+                if (q != h && IsWindowVisible(q)) return TRUE;
+        } else if (ctx->deep) {
             // The surface: a window with no children, alone in its parent (the
             // render window), three levels down or more...
             HWND p = GetAncestor(h, GA_PARENT), pp = p ? GetAncestor(p, GA_PARENT) : nullptr;
@@ -1017,11 +1062,58 @@ HWND RenderSurface(HWND game) {
     const bool deep = gameReadyChild[0] == L'>';
     ChildCtx ctx = {gameReadyChild + (deep ? 1 : 0), false, game, deep, nullptr};
     EnumChildWindows(game, ChildProc, reinterpret_cast<LPARAM>(&ctx));
-    return ctx.found ? ctx.hit : nullptr;
+    if (ctx.found || !deep) return ctx.found ? ctx.hit : nullptr;
+    // The yuzu family with "single window mode" off draws in a render window
+    // of its own, another top-level window of the same program beside the
+    // game list's: the game is that window from then on.
+    struct Other {
+        ChildCtx child;
+        HWND top = nullptr;
+    } other = {{ctx.prefix, false, nullptr, true, nullptr}};
+    // (A walk through every window of the desktop: while nothing is found it
+    // is done twice a second, not on every pass.)
+    static ULONGLONG missedAt = 0;
+    const ULONGLONG t = GetTickCount64();
+    if (missedAt && t - missedAt < 500) return nullptr;
+    missedAt = t;
+    EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto* o = reinterpret_cast<Other*>(lp);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(h, &pid);
+            if (h == gameHwnd || !(pid == gamePid || InPcGame(pid)) || !IsWindowVisible(h) || !LooksLikeMainWindow(h)) return TRUE;
+            o->child.top = h;
+            EnumChildWindows(h, ChildProc, reinterpret_cast<LPARAM>(&o->child));
+            if (!o->child.found) return TRUE;
+            o->top = h;
+            return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&other));
+    if (!other.top) return nullptr;
+    missedAt = 0;
+    if (gameHwnd == game) {
+        Log(L"the game draws in another window of the emulator's: following it");
+        gameMainHwnd = game;
+        gameHwnd = other.top;
+    }
+    return other.child.hit;
 }
 
 bool GameRendering(HWND game) {
     return RenderSurface(game) != nullptr;
+}
+
+// Whether the emulator's window is laid out as Eden's (a central widget with
+// the game list, loading screen and render window as windows of their own),
+// which is known to give the "drawing" signal: there a long wait is a long load
+// (a shader cache being built), not a missing signal.
+static bool KnownLayout(HWND game) {
+    for (HWND c = game ? GetWindow(game, GW_CHILD) : nullptr; c; c = GetWindow(c, GW_HWNDNEXT)) {
+        int n = 0;
+        for (HWND g = GetWindow(c, GW_CHILD); g && n < 3; g = GetWindow(g, GW_HWNDNEXT)) n++;
+        if (n >= 3) return true;
+    }
+    return false;
 }
 
 // ---- game viewer ----------------------------------------------------------
@@ -1140,7 +1232,12 @@ void ViewerUpdate() {
     static RECT restTop = {}, restSurface = {};
     static double restSince = 0;
     bool trusted = false;
-    if (surface && GetWindowRect(game, &top) && GetWindowRect(surface, &s) && s.right > s.left && s.bottom > s.top) {
+    // Shown without the emulator's signal (revealedBlind): no surface is known,
+    // so the picture is the emulator window's whole client area.
+    POINT org = {0, 0};
+    const bool whole = !surface && revealedBlind && viewOpacity > 0 && !IsIconic(game) && GetClientRect(game, &s) && ClientToScreen(game, &org) &&
+                       OffsetRect(&s, org.x, org.y);
+    if ((whole || surface) && GetWindowRect(game, &top) && (whole || GetWindowRect(surface, &s)) && s.right > s.left && s.bottom > s.top) {
         if (!EqualRect(&top, &restTop) || !EqualRect(&s, &restSurface)) restTop = top, restSurface = s, restSince = t;
         trusted = (abs(s.left - top.left) <= 2 && abs(s.top - top.top) <= 2 && abs(s.right - top.right) <= 2 && abs(s.bottom - top.bottom) <= 2) ||
                   t - restSince > 2500;
@@ -1395,7 +1492,9 @@ BOOL CALLBACK DialogFindProc(HWND h, LPARAM lp) {
     auto* ctx = reinterpret_cast<DialogFind*>(lp);
     DWORD pid = 0;
     GetWindowThreadProcessId(h, &pid);
-    if (pid != ctx->pid || h == ctx->main || !IsWindowVisible(h)) return TRUE;
+    // (Also a window of a process the emulator started: its start-up check's
+    // error box. Not the game list's window while the game is in its own.)
+    if (!(pid == ctx->pid || InPcGame(pid)) || h == ctx->main || h == gameMainHwnd || !IsWindowVisible(h)) return TRUE;
     RECT rc, mainRc = {};
     if (!GetWindowRect(h, &rc) || rc.right - rc.left < 120 || rc.bottom - rc.top < 60) return TRUE; // a tool tip, a list
     if (IsEmulatorTopLevel(h)) {
@@ -1421,6 +1520,25 @@ HWND EmulatorDialog() {
         EnumWindows(DialogFindProc, reinterpret_cast<LPARAM>(&ctx));
     }
     return ctx.found;
+}
+
+// The launch screen goes without the signal (see kNoSignalMs): only after the
+// wait, never while the emulator has a dialog up (its message would be covered
+// by its own window), never for a layout known to give the signal.
+static bool NoSignalFallback(HWND game, ULONGLONG now) {
+    if (!noSignalFrom || noSignalFrom < gameWindowSeen) noSignalFrom = gameWindowSeen;
+    if (!game || now - noSignalFrom <= kNoSignalMs) return false;
+    if (emuDlg.wnd || EmulatorDialog()) {
+        noSignalFrom = now;
+        return false;
+    }
+    static ULONGLONG loggedFor = 0;
+    if (KnownLayout(game)) {
+        if (loggedFor != gameWindowSeen) Log(L"no render surface yet, but the emulator's layout gives one: still waiting");
+        loggedFor = gameWindowSeen;
+        return false;
+    }
+    return true;
 }
 
 // Reads a dialog through the accessibility interface every toolkit offers
@@ -2429,7 +2547,7 @@ void TrackEmuDialog(ULONGLONG now) {
 BOOL CALLBACK AdoptNewProc(HWND h, LPARAM lp) {
     DWORD pid = 0;
     GetWindowThreadProcessId(h, &pid);
-    if (pid == static_cast<DWORD>(lp) && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) ConcealGameWindow(h);
+    if ((pid == static_cast<DWORD>(lp) || InPcGame(pid)) && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) ConcealGameWindow(h);
     return TRUE;
 }
 
@@ -2541,8 +2659,14 @@ void ViewerTrack() {
         // counts as closed. (The yuzu family takes its picture away for a
         // moment when it rebuilds its shaders in the middle of a game: more
         // patience there. And not while a dialog of its says why.)
-        if (!gameReadyChild || !game) {
-        } else if (surface || emuDlg.wnd) {
+        if (revealedBlind && surface) {
+            revealedBlind = false;
+            Log(L"render surface on screen after all");
+        }
+        // (Shown without the signal, a missing surface says nothing; but the
+        // emulator's windows all gone does, whatever the signal.)
+        if (!gameReadyChild || (game && revealedBlind)) {
+        } else if ((game && surface) || emuDlg.wnd) {
             gameGoneSince = 0;
         } else if (!gameGoneSince) {
             gameGoneSince = now;
@@ -2582,13 +2706,20 @@ void ViewerTrack() {
         // start out of five). Only a surface that stays on screen is the game.
         constexpr ULONGLONG kSettleMs = 700;
         if (!surface) {
-            if (renderSince) Log(L"render surface gone again after %llu ms", now - renderSince);
+            if (renderSince) {
+                Log(L"render surface gone again after %llu ms", now - renderSince);
+                noSignalFrom = now;
+            }
             renderSince = 0;
         } else if (!renderSince) {
             renderSince = now;
             Log(L"render surface on screen");
         }
-        const bool ready = gameReadyChild ? renderSince && now - renderSince >= kSettleMs : now - gameWindowSeen > 3000;
+        bool ready = gameReadyChild ? renderSince && now - renderSince >= kSettleMs : now - gameWindowSeen > 3000;
+        if (!ready && gameReadyChild && (launchDropAsked || NoSignalFallback(game, now))) {
+            if (!revealedBlind && !launchDropAsked) Log(L"no render surface %llu s after the emulator window: showing the game anyway", kNoSignalMs / 1000);
+            ready = revealedBlind = true;
+        }
         if (ready && !gameReadyAt) Log(L"ready: game is rendering");
         // The console fades its loading mark out over 12 frames before the
         // game's picture appears; the picture is shown once that has finished.
@@ -2715,16 +2846,33 @@ struct PcFind {
     LONG area;
 };
 
-// A process that belongs to the running PC game: the one started, or one it
-// started (they share the game's job object), so that a launcher's game is found.
+// A process that belongs to the running game: the one started, or one it
+// started (they share the game's job object), so that a launcher's game is
+// found, and an emulator's window is found whichever of its processes made it.
+// (Asked for every window on the desktop many times a second: what a process
+// was is kept for two seconds, so that a number used again by a new process
+// is asked about again.)
 bool InPcGame(DWORD pid) {
     if (pid == gamePid) return true;
-    if (!pid || !gameJob || !gamePc) return false;
+    if (!pid || !gameJob) return false;
+    static std::map<DWORD, bool> known;
+    // (Keyed by the started process too: a new job's handle often has the
+    // value of the one just closed.)
+    static HANDLE knownFor = nullptr;
+    static DWORD knownPid = 0;
+    static ULONGLONG knownAt = 0;
+    if (knownFor != gameJob || knownPid != gamePid || GetTickCount64() - knownAt > 2000) {
+        known.clear();
+        knownFor = gameJob;
+        knownPid = gamePid;
+        knownAt = GetTickCount64();
+    }
+    if (auto it = known.find(pid); it != known.end()) return it->second;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!h) return false;
     BOOL in = FALSE;
-    const bool ok = IsProcessInJob(h, gameJob, &in) && in;
-    CloseHandle(h);
+    const bool ok = h && IsProcessInJob(h, gameJob, &in) && in;
+    if (h) CloseHandle(h);
+    known[pid] = ok;
     return ok;
 }
 
@@ -2864,10 +3012,15 @@ void TrackGameWindow() {
             gameGoneSince = 0;
             return;
         }
-        if (!gameReadyChild || !game) return;
+        if (revealedBlind && game && GameRendering(game)) {
+            revealedBlind = false;
+            Log(L"render surface on screen after all");
+        }
+        if (!gameReadyChild || (game && revealedBlind)) return;
         // (The yuzu family puts its loading screen back for a moment when it
-        // rebuilds its shaders in the middle of a game: more patience there.)
-        if (GameRendering(game)) gameGoneSince = 0;
+        // rebuilds its shaders in the middle of a game: more patience there.
+        // The emulator's windows all gone count as no picture too.)
+        if (game && GameRendering(game)) gameGoneSince = 0;
         else if (!gameGoneSince) gameGoneSince = now;
         else if (now - gameGoneSince > (gameReadyChild[0] == L'>' ? 8000u : 2500u)) CloseGame();
         return;
@@ -2898,13 +3051,20 @@ void TrackGameWindow() {
         // start out of five). Only a surface that stays on screen is the game.
         constexpr ULONGLONG kSettleMs = 700;
         if (!GameRendering(game)) {
-            if (renderSince) Log(L"render surface gone again after %llu ms", now - renderSince);
+            if (renderSince) {
+                Log(L"render surface gone again after %llu ms", now - renderSince);
+                noSignalFrom = now;
+            }
             renderSince = 0;
         } else if (!renderSince) {
             renderSince = now;
             Log(L"render surface on screen");
         }
         ready = renderSince && now - renderSince >= kSettleMs;
+        if (!ready && (launchDropAsked || NoSignalFallback(game, now))) {
+            if (!revealedBlind && !launchDropAsked) Log(L"no render surface %llu s after the emulator window: showing the game anyway", kNoSignalMs / 1000);
+            ready = revealedBlind = true;
+        }
     }
     if (ready && !gameReadyAt) Log(L"ready: game is rendering");
     if (!ready) return;
@@ -3457,6 +3617,9 @@ std::string LaunchGame(const std::string& id) {
     renderSince = 0;
     menuHiddenForGame = false;
     gameReadyChild = def ? def->readyChild : nullptr;
+    revealedBlind = launchDropAsked = false;
+    noSignalFrom = 0;
+    gameMainHwnd = nullptr;
     gamePc = game->pc;
     pcCloseAt = pcSince = 0;
     pcSeen = nullptr;
@@ -3492,6 +3655,21 @@ bool LaunchCovering() {
 
 void RevealGame() {
     if (LaunchCovering()) Reveal(GameWindow());
+}
+
+// Home on the launch screen: once the emulator's window is up, the player need
+// not wait for a signal that may never come (see kNoSignalMs). True when the
+// launch screen went.
+bool DropLaunchScreen() {
+    if (!LaunchCovering() || gamePc) return false;
+    HWND game = GameWindow();
+    if (!game || !gameWindowSeen || GetTickCount64() - gameWindowSeen < 3000) return false;
+    // A message of the emulator's (missing keys, a bad setting) is its answer:
+    // showing its window would cover NSW-Home's copy of it.
+    if (emuDlg.wnd || EmulatorDialog()) return false;
+    Log(L"Home on the launch screen: showing the game");
+    launchDropAsked = true; // the next pass of TrackGameWindow takes it as ready
+    return true;
 }
 
 void CloseGame() {

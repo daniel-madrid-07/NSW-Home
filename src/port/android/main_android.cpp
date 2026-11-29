@@ -908,6 +908,12 @@ void RevealGame() {
     if (LaunchCovering()) Fire();
 }
 
+// (Windows only: there the emulator's own signal may never come. Here the
+// launch screen already goes on its own.)
+bool DropLaunchScreen() {
+    return false;
+}
+
 void CloseGame() {
     // B on the launch screen, before the emulator has been called: nothing
     // was started, so there is nothing to close but the session.

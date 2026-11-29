@@ -1160,6 +1160,12 @@ void RevealGame() {
     if (LaunchCovering()) Reveal();
 }
 
+// (Windows only: there the emulator's own signal may never come. Here the
+// launch screen already goes on its own.)
+bool DropLaunchScreen() {
+    return false;
+}
+
 void CloseGame() {
     if (simulate && !runningId.empty()) {
         std::string id = runningId;
