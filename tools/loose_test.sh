@@ -154,13 +154,32 @@ expect "code only: no note under Eden's" "$(note $CODE lichii Eden)" "(no note)"
 
 echo "5. without keys"
 KEYS=no conf set/ncas ryujinx
-has "a folder of NCAs without keys: listed, started with the biggest NCA" "$(start)" "\"$(W "$T/set/ncas/Nca Game")\\fedcba9876543210fedcba9876543210.nca\""
+expect "a folder of NCAs without keys, no NACP or id in its name: not listed" "$(start)" ""
+KEYS=no conf set/ncakeyless ryujinx
+has "... with a title id in its name: listed, started with the biggest NCA" "$(start)" "\"$(W "$T/set/ncakeyless/Keyless [0100F00000170000]")\\33333333333333333333333333333333.nca\""
+KEYS=no conf set/ncadlc ryujinx
+expect "a bare DLC folder of NCAs without keys: not listed" "$(start)" ""
 KEYS=no conf set/code ryujinx
 expect "code and NACP need no keys" "$(game $CODE)" "Code ES ($CODE)"
 conf set/ncabad ryujinx
 expect "NCAs that are no game, with keys: not listed" "$(start)" ""
 conf set/firmware ryujinx
 expect "70 NCAs (system contents): not listed" "$(start)" ""
+
+echo "5b. folders that are not unpacked games"
+conf set/stray ryujinx
+expect "a stray .nca beside a folder of dumps: the dumps are still found" "$(game 0100f00000180000)" "Zelda ES (0100f00000180000)"
+expect "... and that folder is no game" "$(game 0100f00000171000)" "none"
+conf set/mods ryujinx
+expect "an emulator's dump\\<id>\\exefs: no game" "$(game 0100f00000190000)" "none"
+expect "atmosphere contents\\<id>\\exefs: no game" "$(game 0100f000001b0000)" "none"
+conf set/mods/load ryujinx
+expect "a mod in load\\<id>\\<mod>\\exefs: no game" "$(game 0100f000001a0000)" "none"
+conf set/iconpick ryujinx
+expect "a NACP without icon_*.dat" "$(game 0100f000001c0000)" "Pick ES (0100f000001c0000)"
+if grep -aq "ICON-PICKED" "$T/data/icons/0100f000001c0000.jpg" 2>/dev/null; then ok "... the icon is icon.jpg, not another picture"; else bad "wrong icon for 0100f000001c0000"; fi
+conf "set/romfsfile/RomFS File/" ryujinx
+expect "the game folder itself is the game, written with a final backslash" "$(game $ROMFSFILE)" "RomFS File ($ROMFSFILE)"
 
 echo "6. every new text has a translation"
 export NSWHOME_LANGMISS="$(W "$T/missing.txt")"

@@ -134,6 +134,22 @@ def main():
     code(os.path.join(out, 'deep', 'a', 'b', 'c', 'Deep'), DEEP)
     code(os.path.join(out, 'named', 'Named [0100F00000150000]'), None)
 
+    # Not games, or found as they were before: the review of #14.
+    g = os.path.join(out, 'ncakeyless', 'Keyless [0100F00000170000]')
+    put(os.path.join(g, '33333333333333333333333333333333.nca'), program_nca(0x0100F00000170000))
+    put(os.path.join(out, 'ncadlc', 'Some DLC', '44444444444444444444444444444444.nca'), program_nca(0x0100F00000171001))
+    put(os.path.join(out, 'stray', 'stray.nca'), program_nca(0x0100F00000171000, 0x100))
+    sys.argv = ['', os.path.join(out, 'stray', 'Zelda', 'Zelda.nsp'), keys, '%016x' % 0x0100F00000180000, '6=Zelda ES|Pub Zelda']
+    nsp.main()
+    code(os.path.join(out, 'mods', 'dump', '0100F00000190000', 'exefs'), 0x0100F00000190000)
+    code(os.path.join(out, 'mods', 'load', '0100F000001A0000', 'My Mod', 'exefs'), 0x0100F000001A0000)
+    code(os.path.join(out, 'mods', 'contents', '0100F000001B0000', 'exefs'), 0x0100F000001B0000)
+    g = os.path.join(out, 'iconpick', 'Pick')
+    code(g, 0x0100F000001C0000)
+    put(os.path.join(g, 'control.nacp'), nacp(['6=Pick ES|Pub Pick'])['control.nacp'])
+    put(os.path.join(g, 'cover_back.png'), b'COVER-BACK' + bytes(32))
+    put(os.path.join(g, 'icon.jpg'), b'ICON-PICKED' + bytes(32))
+
 
 if __name__ == '__main__':
     main()

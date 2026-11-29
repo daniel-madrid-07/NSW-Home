@@ -2970,9 +2970,35 @@ constexpr size_t kMaxLooseNcas = 64;
 
 // Whether `dir` (whose entries are `list`) is an unpacked game, and which kind. Looks no deeper
 // than its exefs\ folder: one more folder read, only when there is one.
+// Whether `dir` is where an emulator or a mod loader keeps code of its own, not a game:
+// "...\dump\<title id>" (yuzu / Eden's Dump ExeFS), "...\contents\<title id>" (atmosphere's
+// full ExeFS mods), "...\load\<title id>\<mod>" (yuzu / Eden's mods).
+bool IsCodeOfMod(const std::wstring& dir) {
+    std::vector<std::wstring> parts; // last first
+    size_t end = dir.size();
+    while (parts.size() < 3 && end > 0) {
+        const size_t slash = dir.find_last_of(L"\\/", end - 1);
+        const size_t begin = slash == std::wstring::npos ? 0 : slash + 1;
+        parts.push_back(dir.substr(begin, end - begin));
+        if (begin == 0) break;
+        end = begin - 1;
+    }
+    parts.resize(3);
+    auto isId = [](const std::wstring& n) {
+        if (n.size() != 16) return false;
+        for (wchar_t c : n)
+            if (!iswxdigit(c)) return false;
+        return true;
+    };
+    if (isId(parts[0])) return !_wcsicmp(parts[1].c_str(), L"dump") || !_wcsicmp(parts[1].c_str(), L"contents");
+    return isId(parts[1]) && !_wcsicmp(parts[2].c_str(), L"load");
+}
+
 bool FindLoose(const std::wstring& dir, const std::vector<DirEntry>& list, Loose& out) {
     out = Loose();
     out.dir = dir;
+    while (out.dir.size() > 3 && (out.dir.back() == L'\\' || out.dir.back() == L'/')) out.dir.pop_back();
+    if (IsCodeOfMod(out.dir)) return false;
     std::vector<DirEntry> code;
     if (HasCode(list)) {
         out.exefs = dir;
@@ -2998,7 +3024,8 @@ bool FindLoose(const std::wstring& dir, const std::vector<DirEntry>& list, Loose
     uint64_t biggest = 0;
     size_t count = 0;
     for (const DirEntry& e : list) {
-        if (e.dir) continue;
+        // A folder with folders in it is a folder of folders (of games, say), not of NCAs.
+        if (e.dir) return false;
         if (nsw::IsDumpName(e.name)) return false;
         const bool nca = EndsWithI(e.name, L".nca");
         if (!nca && !EndsWithI(e.name, L".tik")) continue;
@@ -3038,7 +3065,7 @@ bool ReadLooseControl(const std::vector<std::wstring>& where, const std::vector<
             icon = dir + L"\\" + FindEntry(list, (L"icon_" + Widen(nsw::LanguageName(t.iconLang)) + L".dat").c_str(), false)->name;
         } else {
             for (const DirEntry& e : list)
-                if (!e.dir && e.size > 0 && e.size <= 0x800000 &&
+                if (!e.dir && e.size > 0 && e.size <= 0x800000 && !_wcsnicmp(e.name.c_str(), L"icon", 4) &&
                     (EndsWithI(e.name, L".jpg") || EndsWithI(e.name, L".jpeg") || EndsWithI(e.name, L".png"))) {
                     icon = dir + L"\\" + e.name;
                     break;
@@ -3071,7 +3098,9 @@ bool ReadLoose(const Loose& l, const std::wstring& keys, const std::vector<int>&
     g.size = l.size;
     g.packed = l.kind;
     g.name = l.dir.substr(l.dir.find_last_of(L"\\/") + 1);
-    const std::vector<std::wstring> where = {l.exefs.empty() ? l.dir : l.exefs, l.dir, l.dir + L"\\control"};
+    if (g.name.empty() || g.name.back() == L':') g.name = l.dir;
+    std::vector<std::wstring> where = {l.dir, l.dir + L"\\control"};
+    if (!l.exefs.empty() && _wcsicmp(l.exefs.c_str(), l.dir.c_str()) != 0) where.insert(where.begin(), l.exefs);
     if (l.kind == kLooseNcas) {
         std::wstring program;
         std::string err;
@@ -3084,8 +3113,11 @@ bool ReadLoose(const Loose& l, const std::wstring& keys, const std::vector<int>&
             // here says it is a game (a folder of a firmware, of a DLC...) unless it is
             // only the keys that are missing.
             const bool control = ReadLooseControl(where, order, t);
-            if (!control && !keys.empty()) return false;
             t.titleId = TitleIdInName(g.name);
+            // Without keys, a folder of NCAs is a game only when something in the clear says
+            // so: a NACP beside it, or a title id in its name (an update's or a DLC's is then
+            // dropped by its id). A bare folder of a DLC or of system NCAs is not one.
+            if (!control && (!keys.empty() || t.titleId.empty())) return false;
         }
     } else {
         std::string npdm;

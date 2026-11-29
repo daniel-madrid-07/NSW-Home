@@ -161,13 +161,17 @@ folder, like files). Each such folder is one game, and nothing inside it is list
 - **Extracted code and RomFS**: `main` and `main.npdm` (with `rtld`, `sdk`, `subsdk*`) in the
   folder itself or in its `exefs` folder, and the RomFS beside them as a file (`*.romfs`,
   `*.istorage`) or as a `romfs` folder. The title id comes from `main.npdm`; the title, publisher,
-  version and icon from a `control.nacp` and `icon_<Language>.dat` files (or a `.jpg` / `.png`) in
+  version and icon from a `control.nacp` and `icon_<Language>.dat` files (or an `icon*.jpg` / `icon*.png`) in
   the code's folder, the game's folder or its `control` folder. Without a `control.nacp` the game
   goes by its folder's name. None of this needs console keys.
 - **A folder of NCAs** (the `.nca` files a dump holds, with their `.tik` tickets): read like a dump,
   with your keys, and started by its program NCA. A folder with more than 64 NCAs is taken for
-  system contents and left alone, and so is one whose NCAs hold no game. Without keys it is listed by
-  its folder's name (and the title id in the name, `[0100...]`, if there is one).
+  system contents and left alone, and so are one whose NCAs hold no game and one with folders in it
+  (a folder of game folders that also holds a stray `.nca` is searched as before). Without keys it
+  is listed only when it has a `control.nacp` beside it or a title id in its name (`[0100...]`), by
+  its folder's name.
+- Code an emulator or a mod loader keeps is not a game: `dump\<title id>`, `contents\<title id>`
+  (atmosphere) and `load\<title id>\<mod>` folders are skipped.
 
 What each emulator is given, and what it does with it (from their sources, 29 November 2026):
 
@@ -185,7 +189,9 @@ folders both as a file and unpacked is listed once, and the file is the one star
 no emulator was run with a real unpacked game; NCAs split into folders (`x.nca\00`) are not
 looked at; a folder of an update's or a DLC's NCAs alone can show as its game when the keys read
 it; an NCA folder is started by its program NCA alone, so an emulator needs the title key of a
-dump with one (in `title.keys`), and its update and DLC NCAs are not loaded with it.
+dump with one (in `title.keys`), and its update and DLC NCAs are not loaded with it; a game with no
+title id anywhere (no readable `main.npdm`, none in its folder's name) can be listed twice beside a
+file copy whose header cannot be read; on Android, unpacked games are only tried.
 
 ## Features
 
