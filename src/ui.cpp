@@ -1927,6 +1927,9 @@ bool BoxKind(int packed) {
 std::wstring PackedWhy(const std::string& emu, int packed) {
     if (packed == nupnx::kNup) return EmuLabel(emu) + L" no abre archivos NUP (.nup).";
     if (packed == nupnx::kNx) return EmuLabel(emu) + L" no abre archivos NX (.nx).";
+    // An unpacked game: what the emulator does not read of it is its RomFS.
+    if (packed == kLooseRomfsDir) return EmuLabel(emu) + L" no lee la RomFS de un juego descomprimido en una carpeta (romfs).";
+    if (IsLoose(packed)) return EmuLabel(emu) + L" no lee la RomFS de un juego descomprimido.";
     // (One that opens those compressed by blocks, or may: it is the single stream it cannot read.)
     if (packed == 2 && EmuOpensPacked(emu, 1) != 0)
         return L"Este archivo está comprimido en un solo bloque y " + EmuLabel(emu) + L" solo abre los comprimidos por bloques.";
@@ -1961,7 +1964,7 @@ bool PackedHolds(const std::string& id) {
         const std::wstring names = PackedOpeners(g->packed);
         // (A container is not a compressed dump: there is nothing to decompress.)
         Info(why + (names.empty() ? L"" : L"\nEmuladores que sí los abren: " + names + L".") +
-             (BoxKind(g->packed) ? L"" : L"\nTambién puedes descomprimir el archivo."));
+             (BoxKind(g->packed) || IsLoose(g->packed) ? L"" : L"\nTambién puedes descomprimir el archivo."));
         return true;
     }
     Ask(why + L"\n¿Quieres iniciar este juego con " + EmuLabel(other) + L" a partir de ahora?", {L"Cancelar", L"Aceptar"},
@@ -19128,6 +19131,7 @@ void OnGameExit(const std::string& id, bool quick) {
              (!g || g->pc || !g->packed ? L""
               : g->packed == nupnx::kNup ? L"\nPuede que " + EmuLabel(GameEmulator(id)) + L" no abra archivos NUP (.nup)."
               : g->packed == nupnx::kNx ? L"\nPuede que " + EmuLabel(GameEmulator(id)) + L" no abra archivos NX (.nx)."
+              : IsLoose(g->packed)      ? L"\nPuede que " + EmuLabel(GameEmulator(id)) + L" no abra juegos descomprimidos."
                                         : L"\nPuede que " + EmuLabel(GameEmulator(id)) + L" no abra archivos comprimidos (.nsz, .xcz)."));
     }
     // Closed in order to change user: ask who plays and start it again.

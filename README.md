@@ -153,6 +153,40 @@ Files from the NUP reference packer that number their metadata one too low are r
 of either format than these readers know (a NUP whose fourth byte is not 1, for example) is listed
 as a game that cannot be read.
 
+### Unpacked games
+
+A game taken out of its `.nsp` or `.xci` is found too, as a folder (up to two folders below a game
+folder, like files). Each such folder is one game, and nothing inside it is listed on its own:
+
+- **Extracted code and RomFS**: `main` and `main.npdm` (with `rtld`, `sdk`, `subsdk*`) in the
+  folder itself or in its `exefs` folder, and the RomFS beside them as a file (`*.romfs`,
+  `*.istorage`) or as a `romfs` folder. The title id comes from `main.npdm`; the title, publisher,
+  version and icon from a `control.nacp` and `icon_<Language>.dat` files (or a `.jpg` / `.png`) in
+  the code's folder, the game's folder or its `control` folder. Without a `control.nacp` the game
+  goes by its folder's name. None of this needs console keys.
+- **A folder of NCAs** (the `.nca` files a dump holds, with their `.tik` tickets): read like a dump,
+  with your keys, and started by its program NCA. A folder with more than 64 NCAs is taken for
+  system contents and left alone, and so is one whose NCAs hold no game. Without keys it is listed by
+  its folder's name (and the title id in the name, `[0100...]`, if there is one).
+
+What each emulator is given, and what it does with it (from their sources, 29 November 2026):
+
+| Emulator | Code only | Code + RomFS file | Code + `romfs` folder | Folder of NCAs |
+|---|---|---|---|---|
+| Ryujinx, Ryubing, Kenji-NX (the folder holding `main`) | Yes | Yes | No | Yes |
+| Eden (`-g <folder>\main`) | Yes | No | No | Yes |
+| Lichii, Eglantine, Suyu, yuzu (`-g <folder>\main`) | Yes | Not known | Not known | Yes |
+| Citron, Sudachi, programs added by hand | Not known | Not known | Not known | Not known |
+
+Eden's loader for an unpacked folder loads the code only, never a RomFS; Ryujinx takes the RomFS
+only as a file in the same folder as `main`. A game the emulator will not run is refused with the
+reason, as for compressed dumps, and another emulator you have is offered. A game that is in your
+folders both as a file and unpacked is listed once, and the file is the one started. Not checked:
+no emulator was run with a real unpacked game; NCAs split into folders (`x.nca\00`) are not
+looked at; a folder of an update's or a DLC's NCAs alone can show as its game when the keys read
+it; an NCA folder is started by its program NCA alone, so an emulator needs the title key of a
+dump with one (in `title.keys`), and its update and DLC NCAs are not loaded with it.
+
 ## Features
 
 - Home menu, game row, all-software grid, album, user pages and settings in the style of the

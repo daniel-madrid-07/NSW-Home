@@ -305,13 +305,31 @@ std::string FallbackEmu() {
 //               than both formats. (Their sources could not be fetched again that
 //               day: this rests on what was read for the compressed dumps.)
 //   Citron, Sudachi   not listed: not known.
+//
+// And who opens an unpacked game (Game::packed 5 to 8, kLooseExefs...), given as
+// EmuLaunchArgs gives it: the yuzu family "-g <folder>\main", the Ryujinx family
+// the folder that holds main; a folder of NCAs by its program NCA, which both
+// families open by itself (they open .nca files). Read on 2026-11-29:
+//   Eden        src/core/core.cpp opens <folder>/main for a folder; loader.cpp takes a
+//               file called "main" for a "deconstructed ROM directory", whose loader
+//               (deconstructed_rom_directory.cpp) needs main.npdm beside it and loads
+//               the code only: it never gives a RomFS (its ReadRomFS returns
+//               ErrorNoRomFS). A game with one does not start there, file or folder.
+//   Ryubing (Ryujinx, Kenji-NX the same code)   AppHost.cs: a folder is "unpacked
+//               content", the code from the folder and the RomFS from the first *.istorage
+//               or *.romfs file in it; a romfs\ folder is not looked at.
+//   Lichii, Eglantine, Suyu, yuzu   code only and NCAs: the same loaders as Eden's (or older
+//               ones); whether they find a RomFS file is not known (an older yuzu looked for
+//               a .romfs file; not read again): not known.
 namespace {
 const struct {
     const char* kind;
     int blocks, solid, nup, nx;
+    int exefs, romfsFile, romfsDir, ncas;
 } kPackedSupport[] = {
-    {"lichii", 1, 1, 1, 1},  {"eglantine", 1, 0, 1, 0}, {"eden", -1, 0, 0, 0}, {"ryujinx", 0, 0, 0, 0},
-    {"ryubing", 0, 0, 0, 0}, {"kenjinx", 0, 0, 0, 0},   {"suyu", 0, 0, 0, 0},  {"yuzu", 0, 0, 0, 0},
+    {"lichii", 1, 1, 1, 1, 1, -1, -1, 1},  {"eglantine", 1, 0, 1, 0, 1, -1, -1, 1}, {"eden", -1, 0, 0, 0, 1, 0, 0, 1},
+    {"ryujinx", 0, 0, 0, 0, 1, 1, 0, 1},   {"ryubing", 0, 0, 0, 0, 1, 1, 0, 1},     {"kenjinx", 0, 0, 0, 0, 1, 1, 0, 1},
+    {"suyu", 0, 0, 0, 0, 1, -1, -1, 1},    {"yuzu", 0, 0, 0, 0, 1, -1, -1, 1},
 };
 } // namespace
 
@@ -320,8 +338,19 @@ int EmuOpensPacked(const std::string& id, int packed) {
     const EmuDef* e = FindEmu(id);
     if (!e || e->family == 'a' || EmuIsCustom(id)) return -1;
     const std::string kind = EmuKind(id);
-    for (const auto& p : kPackedSupport)
-        if (kind == p.kind) return packed == nupnx::kNx ? p.nx : packed == nupnx::kNup ? p.nup : packed == 2 ? p.solid : p.blocks;
+    for (const auto& p : kPackedSupport) {
+        if (kind != p.kind) continue;
+        switch (packed) {
+        case nupnx::kNx: return p.nx;
+        case nupnx::kNup: return p.nup;
+        case 2: return p.solid;
+        case kLooseExefs: return p.exefs;
+        case kLooseRomfsFile: return p.romfsFile;
+        case kLooseRomfsDir: return p.romfsDir;
+        case kLooseNcas: return p.ncas;
+        default: return p.blocks;
+        }
+    }
     return -1;
 }
 
@@ -2240,8 +2269,14 @@ std::wstring EmuLaunchArgs(const std::string& emuId, const std::wstring& gameFil
         if (index >= 0) swprintf_s(user, L"-u %d ", index);
     }
     if (at == std::wstring::npos) return std::wstring(user) + fmt;
+    // An unpacked game is its "main" (kLooseExefs): the yuzu family opens the
+    // folder from it, the Ryujinx family wants the folder itself.
+    std::wstring file = gameFile;
+    const size_t slash = file.find_last_of(L"\\/");
+    if (def->family == 'r' && slash != std::wstring::npos && slash > 0 && _wcsicmp(file.c_str() + slash + 1, L"main") == 0)
+        file.erase(slash);
     // (Put in by hand, not through a format: nothing typed is read as one.)
-    fmt.replace(at, 2, L"\"" + gameFile + L"\"");
+    fmt.replace(at, 2, L"\"" + file + L"\"");
     const std::wstring extra = EmuExtraArgs(emuId, gameId, *def, user[0] != 0);
     if (!extra.empty()) {
         size_t put = at;
@@ -2906,6 +2941,167 @@ void PickTitle(Game& g, const std::vector<int>& order) {
         }
 }
 
+// ---- unpacked games (kLooseExefs...)
+
+// What a folder of a game folder is when it is an unpacked game.
+struct Loose {
+    int kind = 0;                    // kLooseExefs... ; 0: not one
+    std::wstring dir;                // the game's folder
+    std::wstring exefs;              // the folder that holds main (kLooseExefs to kLooseRomfsDir)
+    std::wstring file;               // its main, or the biggest .nca (kLooseNcas)
+    std::wstring npdm;               // its main.npdm (kLooseExefs to kLooseRomfsDir)
+    std::vector<std::wstring> ncas;  // kLooseNcas: its .nca and .tik files
+    uint64_t size = 0;
+};
+
+const DirEntry* FindEntry(const std::vector<DirEntry>& list, const wchar_t* name, bool dir) {
+    for (const DirEntry& e : list)
+        if (e.dir == dir && !_wcsicmp(e.name.c_str(), name)) return &e;
+    return nullptr;
+}
+
+// A folder that holds a game's code as the emulators load it from a folder: main and main.npdm.
+bool HasCode(const std::vector<DirEntry>& list) {
+    return FindEntry(list, L"main", false) && FindEntry(list, L"main.npdm", false);
+}
+
+// More NCAs than a game, its updates and its DLC have in a folder: system contents (firmware).
+constexpr size_t kMaxLooseNcas = 64;
+
+// Whether `dir` (whose entries are `list`) is an unpacked game, and which kind. Looks no deeper
+// than its exefs\ folder: one more folder read, only when there is one.
+bool FindLoose(const std::wstring& dir, const std::vector<DirEntry>& list, Loose& out) {
+    out = Loose();
+    out.dir = dir;
+    std::vector<DirEntry> code;
+    if (HasCode(list)) {
+        out.exefs = dir;
+        code = list;
+    } else if (const DirEntry* x = FindEntry(list, L"exefs", true)) {
+        code = ListDir(dir + L"\\" + x->name);
+        if (!HasCode(code)) return false;
+        out.exefs = dir + L"\\" + x->name;
+    }
+    if (!out.exefs.empty()) {
+        out.file = out.exefs + L"\\" + FindEntry(code, L"main", false)->name;
+        out.npdm = out.exefs + L"\\" + FindEntry(code, L"main.npdm", false)->name;
+        bool romfsFile = false;
+        for (const DirEntry& e : code) {
+            if (!e.dir) out.size += e.size;
+            romfsFile = romfsFile || (!e.dir && (EndsWithI(e.name, L".romfs") || EndsWithI(e.name, L".istorage")));
+        }
+        const bool romfsDir = FindEntry(list, L"romfs", true) || FindEntry(code, L"romfs", true);
+        out.kind = romfsFile ? kLooseRomfsFile : romfsDir ? kLooseRomfsDir : kLooseExefs;
+        return true;
+    }
+    // A folder of NCAs; one that also holds dumps is a folder of dumps.
+    uint64_t biggest = 0;
+    size_t count = 0;
+    for (const DirEntry& e : list) {
+        if (e.dir) continue;
+        if (nsw::IsDumpName(e.name)) return false;
+        const bool nca = EndsWithI(e.name, L".nca");
+        if (!nca && !EndsWithI(e.name, L".tik")) continue;
+        out.ncas.push_back(dir + L"\\" + e.name);
+        out.size += e.size;
+        if (!nca) continue;
+        count++;
+        if (e.size >= biggest) {
+            biggest = e.size;
+            out.file = out.ncas.back();
+        }
+    }
+    if (count == 0 || count > kMaxLooseNcas) return false;
+    out.kind = kLooseNcas;
+    return true;
+}
+
+// The title, publisher, version and icon an unpacked game carries in the clear: a control.nacp
+// and icon_<language>.dat files (else a .jpg or .png) in the first of `where` that has the
+// NACP. False when none has one.
+bool ReadLooseControl(const std::vector<std::wstring>& where, const std::vector<int>& order, nsw::Title& t) {
+    for (const std::wstring& dir : where) {
+        const std::vector<DirEntry> list = ListDir(dir);
+        const DirEntry* nacp = FindEntry(list, L"control.nacp", false);
+        std::string data;
+        if (!nacp || nacp->size > 0x100000 || !ReadAll(dir + L"\\" + nacp->name, data) ||
+            !nsw::ReadNacp(reinterpret_cast<const uint8_t*>(data.data()), data.size(), order, t))
+            continue;
+        t.iconLangs.clear();
+        for (int i = 0; i < 16; i++) {
+            const DirEntry* e = FindEntry(list, (L"icon_" + Widen(nsw::LanguageName(i)) + L".dat").c_str(), false);
+            if (e && e->size > 0 && e->size <= 0x800000) t.iconLangs.push_back(i);
+        }
+        std::wstring icon;
+        t.iconLang = nsw::PickLanguage(order, t.iconLangs);
+        if (t.iconLang >= 0) {
+            icon = dir + L"\\" + FindEntry(list, (L"icon_" + Widen(nsw::LanguageName(t.iconLang)) + L".dat").c_str(), false)->name;
+        } else {
+            for (const DirEntry& e : list)
+                if (!e.dir && e.size > 0 && e.size <= 0x800000 &&
+                    (EndsWithI(e.name, L".jpg") || EndsWithI(e.name, L".jpeg") || EndsWithI(e.name, L".png"))) {
+                    icon = dir + L"\\" + e.name;
+                    break;
+                }
+        }
+        std::string bytes;
+        if (!icon.empty() && ReadAll(icon, bytes)) t.icon.assign(bytes.begin(), bytes.end());
+        return true;
+    }
+    return false;
+}
+
+// A title id written in a name ("Game [0100abcd12340000]"): the last run of 16 hex digits
+// that begins with 01, lowercase; "" when there is none.
+std::string TitleIdInName(const std::wstring& name) {
+    std::string found;
+    for (size_t i = 0; i + 16 <= name.size(); i++) {
+        if ((i > 0 && iswxdigit(name[i - 1])) || (i + 16 < name.size() && iswxdigit(name[i + 16]))) continue;
+        std::string id;
+        for (size_t j = i; j < i + 16 && iswxdigit(name[j]); j++) id += static_cast<char>(towlower(name[j]));
+        if (id.size() == 16 && id.compare(0, 2, "01") == 0) found = id;
+    }
+    return found;
+}
+
+// Reads an unpacked game into `g` (title id, titles, version, icon bytes in `t`); `g.file` becomes
+// what the emulator is given. Returns false for a folder of NCAs that is no game.
+bool ReadLoose(const Loose& l, const std::wstring& keys, const std::vector<int>& order, Game& g, nsw::Title& t) {
+    g.file = l.file;
+    g.size = l.size;
+    g.packed = l.kind;
+    g.name = l.dir.substr(l.dir.find_last_of(L"\\/") + 1);
+    const std::vector<std::wstring> where = {l.exefs.empty() ? l.dir : l.exefs, l.dir, l.dir + L"\\control"};
+    if (l.kind == kLooseNcas) {
+        std::wstring program;
+        std::string err;
+        if (!keys.empty() && nsw::ReadTitleFiles(l.ncas, keys, order, t, program, err)) {
+            if (!program.empty()) g.file = program;
+        } else {
+            g.error = keys.empty() ? "NO_KEYS" : err;
+            t = nsw::Title();
+            // Without the NCAs' own data: what lies beside them in the clear, else nothing
+            // here says it is a game (a folder of a firmware, of a DLC...) unless it is
+            // only the keys that are missing.
+            const bool control = ReadLooseControl(where, order, t);
+            if (!control && !keys.empty()) return false;
+            t.titleId = TitleIdInName(g.name);
+        }
+    } else {
+        std::string npdm;
+        if (ReadAll(l.npdm, npdm) && npdm.size() <= 0x100000)
+            t.titleId = nsw::NpdmTitleId(reinterpret_cast<const uint8_t*>(npdm.data()), npdm.size());
+        ReadLooseControl(where, order, t);
+        if (t.titleId.empty()) t.titleId = TitleIdInName(g.name);
+    }
+    g.titleId = t.titleId;
+    if (!t.name.empty()) g.name = t.name;
+    g.publisher = t.publisher;
+    g.version = t.version;
+    for (const nsw::Title::Names& n : t.all) g.names.push_back({n.lang, n.name, n.publisher});
+    return true;
+}
+
 // Latest session first; games never played, by name.
 void SortGames(std::vector<Game>& list) {
     std::stable_sort(list.begin(), list.end(), [](const Game& a, const Game& b) {
@@ -2945,15 +3141,24 @@ std::vector<Game> ScanLibrary() {
     struct Found {
         std::wstring file;
         uint64_t size, mtime;
+        Loose loose; // an unpacked game: a folder (loose.kind != 0)
     };
     std::vector<Found> files;
     std::function<void(const std::wstring&, int)> walk = [&](const std::wstring& dir, int depth) {
-        for (const auto& e : ListDir(dir)) {
+        const std::vector<DirEntry> list = ListDir(dir);
+        // A folder that is an unpacked game is one game: nothing in it is
+        // listed, and nothing below it is looked at.
+        Loose loose;
+        if (FindLoose(dir, list, loose)) {
+            files.push_back({loose.file, loose.size, 0, loose});
+            return;
+        }
+        for (const auto& e : list) {
             std::wstring full = dir + L"\\" + e.name;
             if (e.dir) {
                 if (depth > 0) walk(full, depth - 1);
             } else if (nsw::IsDumpName(e.name)) {
-                files.push_back({full, e.size, e.mtime});
+                files.push_back({full, e.size, e.mtime, {}});
             }
         }
     };
@@ -2962,12 +3167,12 @@ std::vector<Game> ScanLibrary() {
     // is the one that counts. The order goes by how many emulators open each:
     // the plain dump (.nsp, .xci), which all of them do; then the compressed
     // one (.nsz, .xcz); then the two containers of decrypted dumps, .nup before
-    // .nx.
+    // .nx; last the unpacked games, which fewer emulators start.
     std::stable_sort(files.begin(), files.end(), [](const Found& a, const Found& b) {
-        auto rank = [](const std::wstring& f) {
-            return EndsWithI(f, L".nx") ? 3 : EndsWithI(f, L".nup") ? 2 : nsw::IsPackedName(f) ? 1 : 0;
+        auto rank = [](const Found& f) {
+            return f.loose.kind ? 4 : EndsWithI(f.file, L".nx") ? 3 : EndsWithI(f.file, L".nup") ? 2 : nsw::IsPackedName(f.file) ? 1 : 0;
         };
-        return rank(a.file) < rank(b.file);
+        return rank(a) < rank(b);
     });
 
     // Cache of what was read from each dump, keyed by path; an entry is reused
@@ -2988,7 +3193,47 @@ std::vector<Game> ScanLibrary() {
     std::set<std::string> seen;
     std::string newCache = "{\n";
     content::SetCache(DataDir() + L"\\content.json");
+    // What every game gets once it is known to be one: its icon file, its play time.
+    auto finish = [&](Game& g) {
+        if (!g.titleId.empty()) {
+            std::wstring icon = DataDir() + L"\\icons\\" + Widen(g.titleId) + L".jpg";
+            if (Exists(icon)) g.icon.path = icon;
+            Json meta;
+            if (LoadJson(ryuGames + Widen(g.titleId) + L"\\gui\\metadata.json", meta)) {
+                g.ryuLast = g.last = meta.s("last_played_utc");
+                g.ryuSeconds = g.seconds = ParseSpan(meta.s("timespan_played"));
+            }
+        }
+        // Row order follows the latest session by any user.
+        const std::string suffix = "/" + g.id;
+        for (const auto& p : played) {
+            const std::string& k = p.first;
+            if (k.size() > suffix.size() && k.compare(k.size() - suffix.size(), suffix.size(), suffix) == 0)
+                g.last = (std::max)(g.last, p.second.last);
+        }
+        out.push_back(std::move(g));
+    };
     for (const auto& f : files) {
+        if (f.loose.kind) {
+            // An unpacked game: read every time (the files it is read from are
+            // small and in the clear, or a few NCA headers), never cached.
+            Game g;
+            nsw::Title t;
+            if (!ReadLoose(f.loose, keys, order, g, t)) continue;
+            // Its updates and DLC, unpacked too, are folders of their own: not games.
+            if (!g.titleId.empty() && g.titleId.compare(g.titleId.size() - 3, 3, "000") != 0) continue;
+            g.id = g.titleId.empty() ? "file:" + Narrow(Lower(f.loose.dir)) : g.titleId;
+            if (!seen.insert(g.id).second) continue;
+            // The icon file is written only when it changes (it may be open: the menu draws it).
+            if (!t.icon.empty() && !g.titleId.empty()) {
+                const std::wstring icon = DataDir() + L"\\icons\\" + Widen(g.titleId) + L".jpg";
+                std::string had;
+                if (!ReadAll(icon, had) || had.size() != t.icon.size() || memcmp(had.data(), t.icon.data(), had.size()) != 0)
+                    WriteAll(icon, t.icon.data(), t.icon.size());
+            }
+            finish(g);
+            continue;
+        }
         std::string key = Narrow(Lower(f.file));
         Game g;
         g.file = f.file;
@@ -3116,24 +3361,7 @@ std::vector<Game> ScanLibrary() {
         if (!box && !g.titleId.empty() && g.titleId.compare(g.titleId.size() - 3, 3, "000") != 0) continue;
         g.id = g.titleId.empty() ? "file:" + key : g.titleId;
         if (!seen.insert(g.id).second) continue;
-
-        if (!g.titleId.empty()) {
-            std::wstring icon = DataDir() + L"\\icons\\" + Widen(g.titleId) + L".jpg";
-            if (Exists(icon)) g.icon.path = icon;
-            Json meta;
-            if (LoadJson(ryuGames + Widen(g.titleId) + L"\\gui\\metadata.json", meta)) {
-                g.ryuLast = g.last = meta.s("last_played_utc");
-                g.ryuSeconds = g.seconds = ParseSpan(meta.s("timespan_played"));
-            }
-        }
-        // Row order follows the latest session by any user.
-        const std::string suffix = "/" + g.id;
-        for (const auto& p : played) {
-            const std::string& k = p.first;
-            if (k.size() > suffix.size() && k.compare(k.size() - suffix.size(), suffix.size(), suffix) == 0)
-                g.last = (std::max)(g.last, p.second.last);
-        }
-        out.push_back(std::move(g));
+        finish(g);
     }
     // The PC games: nothing to read from them here (name and picture were
     // taken when each was added), and their play time is all NSW-Home's own.

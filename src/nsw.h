@@ -63,4 +63,19 @@ int PickLanguage(const std::vector<int>& order, const std::vector<int>& availabl
 bool ReadTitle(const std::wstring& file, const std::wstring& keysDir, const std::vector<int>& languages,
                Title& out, std::string& err);
 
+// Unpacked games (a dump taken out of its .nsp / .xci).
+// ReadTitleFiles: a folder of loose NCAs, given as its files (the .nca ones and the .tik
+// tickets beside them): reads the title as ReadTitle does from a container, and names the
+// program NCA (the file an emulator is given) in `program`; same error codes.
+bool ReadTitleFiles(const std::vector<std::wstring>& files, const std::wstring& keysDir,
+                    const std::vector<int>& languages, Title& out, std::wstring& program, std::string& err);
+// A control.nacp as such a dump has it in the clear: fills name, publisher, version and all as
+// ReadTitle does. False (and `out` untouched) when it is shorter than a NACP.
+bool ReadNacp(const uint8_t* data, size_t size, const std::vector<int>& languages, Title& out);
+// The program id a main.npdm gives (its ACI0 part), 16 lowercase hex chars; "" when the bytes
+// are not one or the id is 0.
+std::string NpdmTitleId(const uint8_t* data, size_t size);
+// The NACP name of a language ("AmericanEnglish"...: icon_<name>.dat), null out of range.
+const char* LanguageName(int index);
+
 }  // namespace nsw
