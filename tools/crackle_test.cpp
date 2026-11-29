@@ -317,10 +317,40 @@ int main(int argc, char** argv) {
         printf("\n%-16s %s whole for N=0..%d ms (%d of %d)\n", "", ok ? "ok  " : "FAIL", maxWhole, whole, tried);
         fails += !ok;
     }
-    {   // idle close: 15 s after the last sound or warm-up in front, 1 s behind
-        const bool ok = !mixq::IdleClose(14999, 0, true) && mixq::IdleClose(15001, 0, true) && !mixq::IdleClose(999, 0, false) &&
-                        mixq::IdleClose(1001, 0, false);
+    {   // idle close: kept through browsing pauses in front (a press 20 s or
+        // 2 min after the last one finds the stream open), let go after 5 min
+        // in front, 1 s behind
+        const bool ok = !mixq::IdleClose(20000, 0, true) && !mixq::IdleClose(120000, 0, true) && !mixq::IdleClose(299999, 0, true) &&
+                        mixq::IdleClose(300001, 0, true) && !mixq::IdleClose(999, 0, false) && mixq::IdleClose(1001, 0, false);
         printf("idle_close       %s\n", ok ? "ok  " : "FAIL");
+        fails += !ok;
+    }
+    {   // warm-up rules (mixq::Warmer)
+        bool ok = true;
+        auto check = [&](bool c, const char* what) { if (!c) { printf("  warmer: %s\n", what); ok = false; } };
+        mixq::Warmer w;
+        check(w.WaitMs(0) < 0 && !w.Want(0, true, false, 0), "nothing asked: no poll, no open");
+        w.Ask(0);
+        check(w.WaitMs(10) == mixq::kWarmPollMs, "asked: polls");
+        check(!w.Want(10, false, false, 0), "behind: not opened");
+        check(!w.Want(10, true, true, 0), "a game runs or starts: not opened");
+        check(w.Want(10, true, false, 0), "in front: opened");
+        // the open fails (HDMI sink not ready after a game): retried after the retry delay
+        w.Failed(1010);
+        check(!w.Want(500, true, false, 1010), "failed: not before the retry delay");
+        check(w.Want(1010, true, false, 1010) && w.WaitMs(1010) > 0, "failed: tried again at the retry delay");
+        // fails again, and again past the window: given up after kWarmTries
+        w.Failed(2010);
+        check(w.Want(2010, true, false, 2010), "second failure: tried again");
+        w.Failed(3010);
+        check(!w.Want(3010, true, false, 3010) && w.WaitMs(3010) < 0, "after kWarmTries: given up, no poll");
+        // opened: nothing pending
+        w.Ask(5000); w.Opened();
+        check(w.WaitMs(5001) < 0 && !w.Want(5001, true, false, 0), "opened: nothing pending");
+        // the window passes without coming to the front: no poll for ever (idle or a game)
+        w.Ask(10000);
+        check(w.WaitMs(10000 + mixq::kWarmWindowMs + 1) < 0, "window over: no poll");
+        printf("warmer           %s\n", ok ? "ok  " : "FAIL");
         fails += !ok;
     }
     printf("%s\n", fails ? "FAILED" : "all ok");

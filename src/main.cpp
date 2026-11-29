@@ -232,8 +232,8 @@ void InitSounds() {
 // more on one that is late now and then (mixqueue.h; issue #13: a 40 ms queue
 // ran dry mid-sound on late HDMI audio and crackled). The thread runs as an
 // MMCSS audio thread. The stream is warmed: opened, playing silence, as soon
-// as NSW-Home is in front (at launch, back from another program or a game, on
-// a new default device), so the first sound lands in a stream that already
+// as NSW-Home is in front with no game running (at launch, back from another
+// program, after a game, on a new default device), so the first sound lands in a stream that already
 // runs (HDMI sinks drop the first tens of ms of a new one). It is kept open
 // for kIdleCloseMs after the last sound or warm-up (kIdleBehindMs when another
 // program is in front, at once when the default device changes); a sound that
@@ -250,9 +250,8 @@ constexpr size_t kMaxVoices = 16;
 constexpr double kSameInstantMs = 12;
 constexpr ULONGLONG kStallMs = 1000, kRetryMs = 1000;
 // Look once a second whether the default device changed, so sound follows a
-// switch from HDMI to a headset; while closed, look every kClosedPollMs
-// whether the menu came to the front, to warm the stream (mixqueue.h).
-constexpr ULONGLONG kDeviceCheckMs = 1000, kClosedPollMs = 100;
+// switch from HDMI to a headset. Warm-ups: mixq::Warmer.
+constexpr ULONGLONG kDeviceCheckMs = 1000;
 constexpr int kSfxCount = static_cast<int>(Sfx::Count);
 // In the enum's order; --shotsound writes them.
 const char* const kSfxName[] = {"Move",     "Ok",     "Back",     "Bump",     "Launch",   "Error", "Home", "MoveGame", "Resume",
@@ -286,6 +285,8 @@ bool mixReady = false;
 std::vector<Voice> voices;
 HANDLE mixWake = nullptr, mixThread = nullptr;
 std::atomic<bool> mixQuit{false};
+std::atomic<bool> mixWarmAsk{false}; // MixWarm: a warm-up is wanted
+std::atomic<bool> mixGameOn{false};  // a game runs or starts (MixGame): no warm-up
 unsigned sfxPress = 0; // counts the key, mouse and wheel messages: sounds of one press share a number
 // --shotsound: no device, the mix is rendered to memory
 bool mixOffline = false, mixDrop = false;
@@ -401,7 +402,7 @@ DWORD WINAPI MixRun(void*) {
     static int16_t buf[kMixBuffers][kMixChunk * 2];
     HWAVEOUT out = nullptr;
     ULONGLONG retryAt = 0, lastDone = 0, lastUse = 0; // lastUse: the last sound or warm-up
-    bool wasFront = false, warm = true; // warm: open on silence as soon as we are in front
+    mixq::Warmer warmer;
     mixq::Policy queue;
     HANDLE mmcss = nullptr;
     HMODULE avrtDll = nullptr;
@@ -455,19 +456,23 @@ DWORD WINAPI MixRun(void*) {
         return waveOutWrite(out, &hdr[i], sizeof(WAVEHDR)) == MMSYSERR_NOERROR;
     };
     for (;;) {
-        WaitForSingleObject(mixWake, out ? 5 : static_cast<DWORD>(kClosedPollMs));
+        DWORD wait = 5;
+        if (!out) {
+            const double w = warmer.WaitMs(static_cast<double>(GetTickCount64()));
+            wait = w < 0 ? INFINITE : static_cast<DWORD>(w);
+        }
+        WaitForSingleObject(mixWake, wait);
         if (mixQuit) break;
         const ULONGLONG t = GetTickCount64();
+        if (mixWarmAsk.exchange(false)) warmer.Ask(static_cast<double>(t));
         const bool front = inFront();
-        if (front && !wasFront) warm = true; // launch, back from a program or a game
-        wasFront = front;
         if (!out) {
             EnterCriticalSection(&mixLock);
             if (t < retryAt) voices.clear(); // the device just failed: these are not kept for later
             const bool any = !voices.empty();
             LeaveCriticalSection(&mixLock);
-            if (!any && !(warm && front && t >= retryAt)) continue;
-            warm = false;
+            const bool warming = !any && warmer.Want(static_cast<double>(t), front, mixGameOn, static_cast<double>(retryAt));
+            if (!any && !warming) continue;
             WAVEFORMATEX f = {};
             f.wFormatTag = WAVE_FORMAT_PCM;
             f.nChannels = 2;
@@ -481,6 +486,7 @@ DWORD WINAPI MixRun(void*) {
                 EnterCriticalSection(&mixLock);
                 voices.clear();
                 LeaveCriticalSection(&mixLock);
+                if (warming) warmer.Failed(static_cast<double>(retryAt)); // tried again when the device may be
                 continue;
             }
             if (mixQuit) break; // the program ended while the device was opening: nothing more is touched
@@ -496,7 +502,11 @@ DWORD WINAPI MixRun(void*) {
             LeaveCriticalSection(&mixLock);
             bool ok = true;
             for (int i = 0; i < queue.target && ok; i++) ok = feed(i, false);
-            if (!ok) closeDevice(true);
+            if (ok) warmer.Opened();
+            else {
+                closeDevice(true);
+                if (warming) warmer.Failed(static_cast<double>(retryAt));
+            }
             lastDone = lastUse = checkedAt = GetTickCount64();
             openedOn = preferred();
             queue.Start(static_cast<double>(lastDone));
@@ -526,15 +536,14 @@ DWORD WINAPI MixRun(void*) {
         EnterCriticalSection(&mixLock);
         const bool any = !voices.empty();
         LeaveCriticalSection(&mixLock);
-        if (any || warm) lastUse = t; // a sound, or back in front while open: the clock starts again
-        warm = false;
+        if (any) lastUse = t; // a sound: the clock starts again
         if (mixq::IdleClose(static_cast<double>(t), static_cast<double>(lastUse), front)) closeDevice(false);
         if (out && t - checkedAt >= kDeviceCheckMs) {
             checkedAt = t;
             // A new default device: closed now, warmed there at once when in front.
             if (preferred() != openedOn) {
                 closeDevice(false);
-                warm = true;
+                warmer.Ask(static_cast<double>(t));
             }
         }
     }
@@ -568,12 +577,26 @@ void MixStartThread() {
 
 // At launch and whenever the menu window is activated: the thread warms the
 // stream as soon as NSW-Home is in front, before the first sound.
+// Not while a game runs or starts: the menu is briefly in front then (its
+// taskbar button stands for the game, the launch screen) and the device is the
+// game's.
 void MixWarm() {
-    if (!mixReady || mixOffline || !cfg.sounds) return;
+    if (!mixReady || mixOffline || !cfg.sounds || mixGameOn) return;
     EnterCriticalSection(&mixLock);
     MixStartThread();
     LeaveCriticalSection(&mixLock);
-    if (mixThread) SetEvent(mixWake);
+    if (!mixThread) return;
+    mixWarmAsk = true;
+    SetEvent(mixWake);
+}
+
+// Every pass of the main loop: whether a game runs. When it ends the menu
+// comes back, and the stream is warmed for its first sound.
+void MixGame(bool on) {
+    static bool was = false;
+    mixGameOn = on;
+    if (was && !on) MixWarm();
+    was = on;
 }
 
 double MixClockMs() {
@@ -4714,6 +4737,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             DispatchMessageW(&msg);
         }
         ULONGLONG t1 = GetTickCount64();
+        MixGame(gameProc != nullptr);
         PollPads();
         if (gameProc && !quit && AltF4Seen()) {
             Log(L"Alt+F4 during a game: ending NSW-Home");
