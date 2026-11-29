@@ -3099,6 +3099,20 @@ bool ReadLoose(const Loose& l, const std::wstring& keys, const std::vector<int>&
     g.packed = l.kind;
     g.name = l.dir.substr(l.dir.find_last_of(L"\\/") + 1);
     if (g.name.empty() || g.name.back() == L':') g.name = l.dir;
+    // Dumps are often kept as <Game>\base\exefs: a folder with a generic name
+    // like "base" takes the name of the folder that holds it.
+    static const wchar_t* const kGeneric[] = {L"base", L"game", L"program", L"exefs", L"extracted", L"unpacked", L"files", L"data", L"content", L"contents"};
+    const bool split = !l.exefs.empty() && _wcsicmp(l.exefs.c_str(), l.dir.c_str()) != 0;
+    for (const wchar_t* w : kGeneric) {
+        if (!split || _wcsicmp(g.name.c_str(), w) != 0) continue;
+        const size_t cut = l.dir.find_last_of(L"\\/");
+        if (cut != std::wstring::npos && cut > 0) {
+            const std::wstring up = l.dir.substr(0, cut);
+            const std::wstring parent = up.substr(up.find_last_of(L"\\/") + 1);
+            if (!parent.empty() && parent.back() != L':') g.name = parent;
+        }
+        break;
+    }
     std::vector<std::wstring> where = {l.dir, l.dir + L"\\control"};
     if (!l.exefs.empty() && _wcsicmp(l.exefs.c_str(), l.dir.c_str()) != 0) where.insert(where.begin(), l.exefs);
     if (l.kind == kLooseNcas) {

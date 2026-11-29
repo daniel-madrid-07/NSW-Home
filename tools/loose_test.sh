@@ -97,6 +97,7 @@ nsw "$EXE" --no-setup --shot home "$(W "$T/shots/library.png")"; expect "search:
 expect "code in the folder, its NACP and icons beside it" "$(game $CODE)" "Code ES ($CODE)"
 if [ -s "$T/data/icons/$CODE.jpg" ] && grep -aq "ICON-Spanish" "$T/data/icons/$CODE.jpg"; then ok "... the icon of the menu's language"; else bad "no Spanish icon of $CODE"; fi
 expect "exefs\\ and romfs\\, the NACP in control\\" "$(game $SPLIT)" "Split ES ($SPLIT)"
+expect "<Game>\base\exefs with no NACP: named after <Game>" "$(game 0100f00000170000)" "MarioTennisFever_v1.1.1 (0100f00000170000)"
 expect "a RomFS file and no NACP: the folder's name, the id from main.npdm" "$(game $ROMFSFILE)" "RomFS File ($ROMFSFILE)"
 expect "a folder of NCAs: read from the NCAs" "$(game $NCAS)" "Nca ES ($NCAS)"
 if [ -s "$T/data/icons/$NCAS.jpg" ]; then ok "... with its icon"; else bad "no icon of $NCAS"; fi

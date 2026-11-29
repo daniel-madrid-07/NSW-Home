@@ -99,6 +99,11 @@ def main():
     put(os.path.join(g, 'romfs', 'data', 'file.bin'), b'x' * 64)
     control(os.path.join(g, 'control'), ['0=Split EN|Pub Split|-', '6=Split ES|Pub Split ES|-'])
 
+    # The layout from issue #14: <Game>\base\exefs + romfs, no NACP anywhere.
+    g = os.path.join(out, 'MarioTennisFever_v1.1.1', 'base')
+    code(os.path.join(g, 'exefs'), 0x0100F00000170000, ['rtld', 'sdk'])
+    put(os.path.join(g, 'romfs', '42'), b'x' * 64)
+
     g = os.path.join(out, 'romfsfile', 'RomFS File')
     code(g, ROMFSFILE)
     put(os.path.join(g, 'game.romfs'), bytes(0x200))
