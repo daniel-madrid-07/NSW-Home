@@ -231,12 +231,15 @@ void InitSounds() {
 // Buffers of 5 ms are queued, 6 of them (30 ms) on a device that keeps time,
 // more on one that is late now and then (mixqueue.h; issue #13: a 40 ms queue
 // ran dry mid-sound on late HDMI audio and crackled). The thread runs as an
-// MMCSS audio thread. The stream is kept open, playing silence, for
-// kIdleCloseMs after the last sound (kIdleBehindMs when another program is in
-// front, at once when the default device changes), so that browsing with pauses does not
-// restart it (HDMI sinks pop or resync on every reopen), and opened again by
-// the next sound on whatever the default device then is; a device that stops
-// taking sound (unplugged) is let go and tried again kRetryMs later.
+// MMCSS audio thread. The stream is warmed: opened, playing silence, as soon
+// as NSW-Home is in front (at launch, back from another program or a game, on
+// a new default device), so the first sound lands in a stream that already
+// runs (HDMI sinks drop the first tens of ms of a new one). It is kept open
+// for kIdleCloseMs after the last sound or warm-up (kIdleBehindMs when another
+// program is in front, at once when the default device changes); a sound that
+// has to open it starts after a silent lead-in and fades in (mixqueue.h). A
+// device that stops taking sound (unplugged) is let go and tried again
+// kRetryMs later.
 //
 // Two sounds asked for by the same press (a key's click and then the "no
 // more" thud, a button's click and then the box it opens) are one sound to
@@ -245,11 +248,11 @@ void InitSounds() {
 constexpr int kMixRate = 48000, kMixChunk = mixq::kChunk, kMixBuffers = mixq::kMaxQueued;
 constexpr size_t kMaxVoices = 16;
 constexpr double kSameInstantMs = 12;
-constexpr ULONGLONG kIdleCloseMs = 15000, kStallMs = 1000, kRetryMs = 1000;
-// Let go sooner when another program is in front (a game just launched may
-// want the device for itself) and look once a second whether the default
-// device changed, so sound follows a switch from HDMI to a headset.
-constexpr ULONGLONG kIdleBehindMs = 1000, kDeviceCheckMs = 1000;
+constexpr ULONGLONG kStallMs = 1000, kRetryMs = 1000;
+// Look once a second whether the default device changed, so sound follows a
+// switch from HDMI to a headset; while closed, look every kClosedPollMs
+// whether the menu came to the front, to warm the stream (mixqueue.h).
+constexpr ULONGLONG kDeviceCheckMs = 1000, kClosedPollMs = 100;
 constexpr int kSfxCount = static_cast<int>(Sfx::Count);
 // In the enum's order; --shotsound writes them.
 const char* const kSfxName[] = {"Move",     "Ok",     "Back",     "Bump",     "Launch",   "Error", "Home", "MoveGame", "Resume",
@@ -270,6 +273,7 @@ struct Voice {
     unsigned press;  // sfxPress when it was asked for
     double born;     // ... and when, in milliseconds
     int note;        // its line in offlineLog, or -1
+    int rise = 0;    // above 0: the first `rise` frames fade in (it opened the stream)
 };
 struct SfxNote {
     double at; // seconds
@@ -362,8 +366,10 @@ void MixInto(int16_t* dst, int frames) {
             if (vc.pos >= len) break;
             int l = pcm[vc.pos * 2], r = pcm[vc.pos * 2 + 1];
             if (vc.mono) l = r = (l + r) / 2;
-            sum[static_cast<size_t>(i) * 2] += static_cast<float>(l) * vc.gain;
-            sum[static_cast<size_t>(i) * 2 + 1] += static_cast<float>(r) * vc.gain;
+            float g = vc.gain;
+            if (vc.pos < static_cast<size_t>(vc.rise)) g *= static_cast<float>(vc.pos + 1) / static_cast<float>(vc.rise);
+            sum[static_cast<size_t>(i) * 2] += static_cast<float>(l) * g;
+            sum[static_cast<size_t>(i) * 2 + 1] += static_cast<float>(r) * g;
             vc.pos++;
             if (vc.step > 0) {
                 vc.gain -= vc.step;
@@ -394,7 +400,8 @@ DWORD WINAPI MixRun(void*) {
     static WAVEHDR hdr[kMixBuffers];
     static int16_t buf[kMixBuffers][kMixChunk * 2];
     HWAVEOUT out = nullptr;
-    ULONGLONG retryAt = 0, lastDone = 0, lastVoice = 0;
+    ULONGLONG retryAt = 0, lastDone = 0, lastUse = 0; // lastUse: the last sound or warm-up
+    bool wasFront = false, warm = true; // warm: open on silence as soon as we are in front
     mixq::Policy queue;
     HANDLE mmcss = nullptr;
     HMODULE avrtDll = nullptr;
@@ -448,15 +455,19 @@ DWORD WINAPI MixRun(void*) {
         return waveOutWrite(out, &hdr[i], sizeof(WAVEHDR)) == MMSYSERR_NOERROR;
     };
     for (;;) {
-        WaitForSingleObject(mixWake, out ? 5 : INFINITE);
+        WaitForSingleObject(mixWake, out ? 5 : static_cast<DWORD>(kClosedPollMs));
         if (mixQuit) break;
         const ULONGLONG t = GetTickCount64();
+        const bool front = inFront();
+        if (front && !wasFront) warm = true; // launch, back from a program or a game
+        wasFront = front;
         if (!out) {
             EnterCriticalSection(&mixLock);
             if (t < retryAt) voices.clear(); // the device just failed: these are not kept for later
             const bool any = !voices.empty();
             LeaveCriticalSection(&mixLock);
-            if (!any) continue;
+            if (!any && !(warm && front && t >= retryAt)) continue;
+            warm = false;
             WAVEFORMATEX f = {};
             f.wFormatTag = WAVE_FORMAT_PCM;
             f.nChannels = 2;
@@ -481,11 +492,12 @@ DWORD WINAPI MixRun(void*) {
                 if (!v || voices[v].born < first) first = voices[v].born;
             for (Voice& vc : voices)
                 if (vc.pos == 0) vc.wait = static_cast<long long>((vc.born - first) * kMixRate / 1000.0);
+            mixq::ColdStart(voices); // a sound opened it: not in the stream's first ms
             LeaveCriticalSection(&mixLock);
             bool ok = true;
             for (int i = 0; i < queue.target && ok; i++) ok = feed(i, false);
             if (!ok) closeDevice(true);
-            lastDone = lastVoice = checkedAt = GetTickCount64();
+            lastDone = lastUse = checkedAt = GetTickCount64();
             openedOn = preferred();
             queue.Start(static_cast<double>(lastDone));
             continue;
@@ -514,12 +526,16 @@ DWORD WINAPI MixRun(void*) {
         EnterCriticalSection(&mixLock);
         const bool any = !voices.empty();
         LeaveCriticalSection(&mixLock);
-        if (any) lastVoice = t;
-        else if (t - lastVoice > kIdleCloseMs || (t - lastVoice > kIdleBehindMs && !inFront())) closeDevice(false);
+        if (any || warm) lastUse = t; // a sound, or back in front while open: the clock starts again
+        warm = false;
+        if (mixq::IdleClose(static_cast<double>(t), static_cast<double>(lastUse), front)) closeDevice(false);
         if (out && t - checkedAt >= kDeviceCheckMs) {
             checkedAt = t;
-            // A new default device: closed now, opened there by the next sound.
-            if (preferred() != openedOn) closeDevice(false);
+            // A new default device: closed now, warmed there at once when in front.
+            if (preferred() != openedOn) {
+                closeDevice(false);
+                warm = true;
+            }
         }
     }
     closeDevice(false);
@@ -540,6 +556,24 @@ void MixStop() {
     mixQuit = true;
     SetEvent(mixWake);
     WaitForSingleObject(mixThread, 2000);
+}
+
+// Starts the stream's thread (mixLock held by the caller).
+void MixStartThread() {
+    if (mixOffline || mixThread) return;
+    if (!mixWake) mixWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (mixWake) mixThread = CreateThread(nullptr, 0, MixRun, nullptr, 0, nullptr);
+    if (mixThread) SetThreadPriority(mixThread, THREAD_PRIORITY_HIGHEST);
+}
+
+// At launch and whenever the menu window is activated: the thread warms the
+// stream as soon as NSW-Home is in front, before the first sound.
+void MixWarm() {
+    if (!mixReady || mixOffline || !cfg.sounds) return;
+    EnterCriticalSection(&mixLock);
+    MixStartThread();
+    LeaveCriticalSection(&mixLock);
+    if (mixThread) SetEvent(mixWake);
 }
 
 double MixClockMs() {
@@ -3370,6 +3404,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         gfx::Resize(LOWORD(lp), HIWORD(lp));
         return 0;
     case WM_ACTIVATE:
+        if (LOWORD(wp) != WA_INACTIVE) MixWarm(); // the first sound back must not open the stream
         // The menu's taskbar button stands for the whole console: while a game
         // is on screen, activating it means "go to the game".
         // (With an emulator the main loop does this, see GuardGame.)
@@ -3563,11 +3598,7 @@ void PlaySfx(Sfx s) {
         offlineLog.push_back({t / 1000.0, id, false});
     }
     voices.push_back({&clips[id], 0, 0, 1.0f, 0.0f, mono, id, sfxPress, t, note});
-    if (!mixOffline && !mixThread) {
-        if (!mixWake) mixWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (mixWake) mixThread = CreateThread(nullptr, 0, MixRun, nullptr, 0, nullptr);
-        if (mixThread) SetThreadPriority(mixThread, THREAD_PRIORITY_HIGHEST);
-    }
+    MixStartThread();
     if (!mixThread && !mixOffline) voices.clear(); // no thread to play them
     LeaveCriticalSection(&mixLock);
     if (mixThread) SetEvent(mixWake);
@@ -4646,6 +4677,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     InitSounds();
     MixLoadClips();
+    MixWarm();
     InitXInput();
     pads::Start();
     ui::Init();

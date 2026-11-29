@@ -25,4 +25,6 @@ fi
 echo "== new"; ./$EXE $1
 echo "== old (must fail)"
 if ./$EXE --old $1; then echo "the old queue passed: the test does not catch the bug"; exit 1; fi
+echo "== 0.3.3 stream open (must fail)"
+if ./$EXE --cold $1; then echo "the 0.3.3 stream open passed: the test does not catch the first-sound crackle"; exit 1; fi
 echo "crackle_test: ok"

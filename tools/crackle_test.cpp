@@ -3,9 +3,16 @@
 // overlap rules, copied without the locks) feed a simulated 48 kHz waveOut
 // device, with the mixer thread held up now and then as a busy PC or a late
 // HDMI driver does. The queue policy is the real one (src/mixqueue.h);
-// `--old` uses the 0.3.2 queue instead (4 fixed buffers of 10 ms, no fade).
+// `--old` uses the 0.3.2 queue instead (4 fixed buffers of 10 ms, no fade);
+// `--cold` keeps the queue but opens the stream as 0.3.3 did (no warm-up, a
+// sound starts in the stream's first sample).
 //
-//   crackle_test [--old] [wav-dir]      exit 1 when a check fails
+//   crackle_test [--old|--cold] [wav-dir]      exit 1 when a check fails
+//
+// Stream-open checks: a new stream on a sink that drops its first N ms
+// (N = 0..200, HDMI locking on). Cold open + immediate sound: the sound must
+// come out whole for N up to the lead-in (100 ms). Warm-up (menu in front)
+// then a sound 250 ms later: whole for every N. Plus the idle-close rules.
 //
 // Checks: with exact timing no underrun and latency at most 40 ms (as 0.3.2); with the
 // thread late by 20-50 ms, the device runs dry at most 3 times in 8 s (the
@@ -71,7 +78,7 @@ bool DecodeClip(const vector<uint8_t>& w, Clip& clip) {
     }
     return true;
 }
-struct Voice { const Clip* clip; size_t pos; long long wait; float gain, step; bool mono; int id; unsigned press; double born; };
+struct Voice { const Clip* clip; size_t pos; long long wait; float gain, step; bool mono; int id; unsigned press; double born; int rise = 0; };
 vector<Voice> voices; Clip clips[8]; unsigned sfxPress = 0;
 // Copied verbatim from src/main.cpp (crackle_test.sh checks it); the lock is a no-op here.
 #define EnterCriticalSection(x) ((void)0)
@@ -94,8 +101,10 @@ void MixInto(int16_t* dst, int frames) {
             if (vc.pos >= len) break;
             int l = pcm[vc.pos * 2], r = pcm[vc.pos * 2 + 1];
             if (vc.mono) l = r = (l + r) / 2;
-            sum[static_cast<size_t>(i) * 2] += static_cast<float>(l) * vc.gain;
-            sum[static_cast<size_t>(i) * 2 + 1] += static_cast<float>(r) * vc.gain;
+            float g = vc.gain;
+            if (vc.pos < static_cast<size_t>(vc.rise)) g *= static_cast<float>(vc.pos + 1) / static_cast<float>(vc.rise);
+            sum[static_cast<size_t>(i) * 2] += static_cast<float>(l) * g;
+            sum[static_cast<size_t>(i) * 2 + 1] += static_cast<float>(r) * g;
             vc.pos++;
             if (vc.step > 0) {
                 vc.gain -= vc.step;
@@ -207,9 +216,47 @@ Result Run(bool oldQueue, const vector<pair<double, int>>& presses, const vector
     return r;
 }
 
+// A stream opened at `openAt` (a warm-up when no sound is waiting, else the
+// sound's own open) on a sink that outputs nothing for its first dropMs; a
+// Move sound asked for at soundAt. Exact timing, the thread refills every ms.
+// Returns the share of the sound's energy that came out (1 = whole).
+double RunOpen(bool oldOpen, bool warmUp, double soundAt, int dropMs, vector<int16_t>* keep = nullptr) {
+    voices.clear(); sfxPress = 0;
+    mixq::Policy pol;
+    deque<vector<int16_t>> q; size_t playPos = 0; bool open = false; long played = 0;
+    vector<int16_t> out;
+    auto mixOne = [&] { vector<int16_t> b(mixq::kChunk * 2); MixInto(b.data(), mixq::kChunk); q.push_back(move(b)); };
+    auto openStream = [&] {
+        if (!oldOpen) mixq::ColdStart(voices); // empty on a warm-up
+        for (int i = 0; i < pol.target; i++) mixOne();
+        open = true;
+    };
+    if (warmUp && !oldOpen) openStream(); // the menu came to the front at 0
+    for (double t = 0; t < soundAt + 600; t += 1) {
+        if (t == soundAt) { sfxPress++; PlaySfx(0, t); if (!open) openStream(); }
+        if (!open) continue;
+        for (int i = (int)q.size(); i < pol.target; i++) mixOne();
+        for (int f = 0; f < kMixRate / 1000; f++, played++) {
+            int16_t l = 0, r = 0;
+            if (!q.empty()) {
+                l = q.front()[playPos * 2]; r = q.front()[playPos * 2 + 1];
+                if (++playPos * 2 >= q.front().size()) { q.pop_front(); playPos = 0; }
+            }
+            if (played < (long)dropMs * kMixRate / 1000) l = r = 0; // the sink is still locking on
+            out.push_back(l); out.push_back(r);
+        }
+    }
+    double e = 0, want = 0;
+    for (int16_t v : out) e += (double)v * v;
+    for (int16_t v : clips[0].pcm) want += (double)v * v;
+    if (keep) *keep = out;
+    return e / want;
+}
+
 int main(int argc, char** argv) {
-    bool oldQueue = false; string dir;
-    for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--old")) oldQueue = true; else dir = argv[i]; }
+    bool oldQueue = false, coldOpen = false; string dir;
+    for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--old")) oldQueue = true; else if (!strcmp(argv[i], "--cold")) coldOpen = true; else dir = argv[i]; }
+    const bool oldOpen = oldQueue || coldOpen;
     vector<vector<uint8_t>> w = {
         Synth({{1400, 0, 0.045f, 0.22f}}),                             // Move
         Synth({{880, 0, 0.07f, 0.25f}, {1320, 0.05f, 0.12f, 0.25f}}), // Ok
@@ -250,6 +297,31 @@ int main(int argc, char** argv) {
         printf("%-16s %s underruns=%ld dryMs=%ld cuts=%ld maxD2=%.0f queueMs mean=%.1f max=%.1f\n",
                s.name, ok ? "ok  " : "FAIL", r.underruns, r.dryMs, r.cuts, r.maxD2, r.meanQueueMs, r.maxQueueMs);
         if (!dir.empty()) writeWav(dir + "/" + s.name + (oldQueue ? "_old" : "_new") + ".wav", r.out);
+    }
+    // Stream (re)opened: launch, back from a program, after a game (issue #13).
+    printf("stream open: %s\n", oldOpen ? "0.3.3 (sound in the first sample, no warm-up)" : "warm-up + 100 ms lead-in + 2.5 ms rise");
+    for (int warm = 0; warm < 2; warm++) {
+        int whole = 0, tried = 0, maxWhole = -20; bool ok = true;
+        printf("%-16s", warm ? "warm_then_sound" : "cold_sound");
+        for (int n = 0; n <= 200; n += 20) {
+            vector<int16_t> o;
+            const double got = RunOpen(oldOpen, warm, warm ? 250 : 0, n, &o);
+            const bool full = got >= 0.95; // the 2.5 ms rise of a cold open costs 4% of a click
+            printf(" %d:%.0f%%", n, got * 100);
+            tried++; whole += full; if (full && maxWhole == n - 20) maxWhole = n;
+            const bool must = warm ? true : n <= mixq::kLeadInFrames * 1000 / kMixRate;
+            if (must && !full) ok = false;
+            if (!dir.empty() && (n == 0 || n == 100 || n == 200))
+                writeWav(dir + "/" + (warm ? "warm" : "cold") + to_string(n) + (oldOpen ? "_old" : "_new") + ".wav", o);
+        }
+        printf("\n%-16s %s whole for N=0..%d ms (%d of %d)\n", "", ok ? "ok  " : "FAIL", maxWhole, whole, tried);
+        fails += !ok;
+    }
+    {   // idle close: 15 s after the last sound or warm-up in front, 1 s behind
+        const bool ok = !mixq::IdleClose(14999, 0, true) && mixq::IdleClose(15001, 0, true) && !mixq::IdleClose(999, 0, false) &&
+                        mixq::IdleClose(1001, 0, false);
+        printf("idle_close       %s\n", ok ? "ok  " : "FAIL");
+        fails += !ok;
     }
     printf("%s\n", fails ? "FAILED" : "all ok");
     return fails ? 1 : 0;
