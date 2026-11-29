@@ -96,7 +96,7 @@ struct User {
 struct PcGame {
     std::string id;
     std::wstring exe, name;
-    std::wstring args; // extra words for its command line; only ever set by hand in config.json
+    std::wstring args; // extra words for its command line, put after the program's quoted path as typed (SetPcGameArgs)
 };
 
 struct Config {
@@ -128,6 +128,10 @@ struct Config {
     std::map<std::string, std::wstring> emulators; // id -> exe path
     std::string defaultEmu;
     std::map<std::string, std::string> perGame; // game id -> emulator id
+    // Extra words for an emulator's command line, typed by the user (see
+    // EmuLaunchArgs): per install (emulator id -> words) and per game (game id
+    // -> words, used instead of the install's). Never empty strings.
+    std::map<std::string, std::wstring> emuArgs, gameArgs;
     std::map<std::string, Played> played; // key: "<user id>/<game id>"
     std::vector<User> users; // never empty after LoadConfig
     int currentUser = 0;
@@ -191,6 +195,8 @@ std::string PcGameId(const std::wstring& exe);
 std::string AddPcGame(const std::wstring& exe, const std::wstring& name);
 std::wstring PcIconFile(const std::string& id);
 void RenamePcGame(const std::string& id, const std::wstring& name);
+// The words put after the program's quoted path when it starts, as typed.
+void SetPcGameArgs(const std::string& id, const std::wstring& args);
 std::string SetPcGameImage(const std::string& id, const std::wstring& imageFile);
 void RemovePcGame(const std::string& id);
 // Turns off the emulator's own start-up windows (log console, update check)
@@ -366,8 +372,13 @@ void RemoveEmulator(const std::string& id);
 std::string GiveKeys(const std::string& toId);
 std::string GiveFirmware(const std::string& toId);
 // Everything after the program on the command line that starts `gameFile`
-// for the current user.
-std::wstring EmuLaunchArgs(const std::string& emuId, const std::wstring& gameFile);
+// (the game `gameId`) for the current user, with the words the user typed for
+// the install or the game (cfg.emuArgs, cfg.gameArgs) put in before the game.
+std::wstring EmuLaunchArgs(const std::string& emuId, const std::wstring& gameFile, const std::string& gameId = {});
+// Those typed words as they go in: without what NSW-Home already puts there.
+std::wstring EmuExtraArgs(const std::string& emuId, const std::string& gameId, const EmuDef& def, bool namesUser);
+// Typed command-line words, tidied: tabs and line breaks as spaces, no spaces around.
+std::wstring TrimArgs(std::wstring s);
 // The settings file of the emulator games start with. A test run pointed at
 // its own data folder uses the copy in <data>/<emulator id> when there is one.
 std::wstring EmuConfigPath();

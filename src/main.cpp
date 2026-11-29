@@ -2771,7 +2771,7 @@ std::string GameCommand(const Game& game, bool dry, const EmuDef*& def, std::wst
             QtScreen(screen, number, dpi);
             PlaceEmulatorWindow(emuId, screen.left, screen.top, MulDiv(screen.right - screen.left, 96, dpi), number);
         }
-        cmd = L"\"" + exe + L"\" " + EmuLaunchArgs(emuId, game.file);
+        cmd = L"\"" + exe + L"\" " + EmuLaunchArgs(emuId, game.file, game.id);
     }
     cwd = exe.substr(0, exe.find_last_of(L"\\/"));
     return {};

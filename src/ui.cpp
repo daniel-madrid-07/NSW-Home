@@ -2813,6 +2813,51 @@ float TileRadius(float size) {
     return S2() ? size * 0.047f : 0.0f;
 }
 
+// The name of a game with no picture, in its tile: wrapped in whole lines that
+// all fit inside the tile, the last one ending in "…" when the name goes on
+// (a long name was cut through the middle of a line at the tile's bottom).
+void DrawTileName(const std::wstring& name, float x, float y, float size, Color c) {
+    const float fs = size * 0.085f, w = size - 28, lineH = fs * 1.3f;
+    const float top = y + size * 0.36f, room = size * 0.5f; // the box the name always had
+    const int most = (std::max)(1, static_cast<int>(room / lineH));
+    lang::Verbatim data; // a game's name is nobody's wording
+    std::vector<std::wstring> lines;
+    std::wstring line, rest;
+    bool cut = false;
+    for (const lang::Word& wd : lang::Words(name)) {
+        if (cut) {
+            rest += (wd.space ? L" " : L"") + wd.text;
+            continue;
+        }
+        const std::wstring tried = line.empty() ? wd.text : line + (wd.space ? L" " : L"") + wd.text;
+        if (!line.empty() && TextWidth(tried, fs, 600) > w) {
+            lines.push_back(line);
+            if (static_cast<int>(lines.size()) == most) {
+                cut = true;
+                rest = wd.text;
+                continue;
+            }
+            line = wd.text;
+        } else {
+            line = tried;
+        }
+    }
+    if (!cut) lines.push_back(line);
+    if (cut) {
+        // The last line takes what did not fit after it, and so ends in "…" (Text trims it).
+        std::wstring& last = lines.back();
+        std::wstring both = last + L" " + rest;
+        while (!both.empty() && TextWidth(both + L"…", fs, 600) > w) {
+            both.pop_back();
+            if (!both.empty() && both.back() >= 0xD800 && both.back() <= 0xDBFF) both.pop_back(); // (not half a character)
+        }
+        while (!both.empty() && both.back() == L' ') both.pop_back();
+        last = both + L"…";
+    }
+    for (size_t k = 0; k < lines.size(); k++)
+        Text(lines[k], x + 14, top + k * lineH, w, lineH, fs, c, Center, 600); // (one word too wide is trimmed too)
+}
+
 void DrawTile(Game& g, float x, float y, float size) {
     Theme T = Th();
     float r = TileRadius(size);
@@ -2820,8 +2865,7 @@ void DrawTile(Game& g, float x, float y, float size) {
     // it would show through the soft edge of the rounded corners as a pale rim.
     if (!S2() || g.icon.empty() || g.icon.failed || !g.icon.bmp) RRect(x, y, size, size, r, T.tile);
     if (!g.icon.empty()) Image(g.icon, x, y, size, size, 1, 0, r);
-    if (g.icon.empty() || g.icon.failed)
-        TextWrap(g.name, x + 14, y + size * 0.36f, size - 28, size * 0.5f, size * 0.085f, T.text, Center, 600);
+    if (g.icon.empty() || g.icon.failed) DrawTileName(g.name, x, y, size, T.text);
 }
 
 // The band between a focused tile's picture and its ring: black in the dark
@@ -11426,6 +11470,42 @@ std::wstring OwnValue(bool firmware, float maxW) {
     return firmware ? L"El del emulador" : L"Las del emulador";
 }
 
+// The text entry for words to put on a command line (issue #12): a PC game's,
+// an emulator install's or one game's with its emulator. `done` gets what was
+// typed, tidied (TrimArgs); empty is a choice too (no words).
+constexpr size_t kArgsMax = 200;
+void AskArgs(const std::wstring& title, const std::wstring& text, std::function<void(const std::wstring&)> done) {
+    entry.Plain();
+    entry.open = true;
+    entry.max = kArgsMax;
+    entry.title = title;
+    entry.text = text.substr(0, kArgsMax);
+    lang::Ignore(entry.text);
+    entry.done = [done](const std::wstring& s) { done(TrimArgs(s)); };
+}
+
+// A row's value for such words: what they are, cut to fit, or "Ninguna".
+std::wstring ArgsValue(const std::wstring& args) {
+    if (args.empty()) return L"Ninguna";
+    lang::Ignore(args);
+    return args;
+}
+
+// The words of a game started with an emulator: its own, the install's when it has none.
+void GameArgsRow(std::vector<Row>& rows, const std::string& gameId) {
+    auto own = cfg.gameArgs.find(gameId);
+    Row r = ValRow(L"Opciones de inicio", own != cfg.gameArgs.end() ? ArgsValue(own->second) : L"Las del emulador", [gameId] {
+        auto cur = cfg.gameArgs.find(gameId);
+        AskArgs(L"Opciones de inicio de este juego", cur != cfg.gameArgs.end() ? cur->second : L"", [gameId](const std::wstring& s) {
+            if (s.empty()) cfg.gameArgs.erase(gameId);
+            else cfg.gameArgs[gameId] = s;
+            SaveConfig();
+        });
+    });
+    r.note = L"Se añaden a la línea de comandos del emulador, antes del juego. Vacío: las del emulador.";
+    rows.push_back(r);
+}
+
 // A PC game's options: what is true of a program started as it is. Nothing
 // about emulators, updates or saves in the cloud, in either mode.
 void PcOptions() {
@@ -11458,6 +11538,17 @@ void PcOptions() {
                 if (optionsGame == id) options.title = s;
             };
         }});
+        if (!OnAndroid()) { // [android] no programs of its own are started there
+            Row args = ValRow(L"Opciones de inicio", ArgsValue(game->args), [id] {
+                Game* g = FindGame(id);
+                AskArgs(L"Opciones de inicio del programa", g ? g->args : L"", [id](const std::wstring& s) {
+                    SetPcGameArgs(id, s);
+                    if (Game* set = FindGame(id)) set->args = s;
+                });
+            });
+            args.note = L"Se añaden tal cual a la línea de comandos, después del programa.";
+            rows.push_back(args);
+        }
         rows.push_back({L"Cambiar imagen", L"", [id] {
             const std::wstring image = UserPickImage();
             Game* g = FindGame(id);
@@ -11617,6 +11708,14 @@ void EmuManage(const std::string& id) {
         add(L"Copiar el firmware de " + EmuLabel(st.firmwareFrom), [id] { EmuReport(GiveFirmware(id)); });
     add(L"Mostrar su carpeta de datos", [st] { RevealFile(st.dataDir); });
     add(L"Cambiar nombre", [id] { EmuAskName(EmuName(id), [id](const std::wstring& typed) { RenameEmulator(id, typed); }); });
+    add(L"Opciones de inicio…", [id] {
+        auto cur = cfg.emuArgs.find(id);
+        AskArgs(L"Opciones de inicio del emulador", cur != cfg.emuArgs.end() ? cur->second : L"", [id](const std::wstring& s) {
+            if (s.empty()) cfg.emuArgs.erase(id);
+            else cfg.emuArgs[id] = s;
+            SaveConfig();
+        });
+    });
     // A newer release unpacked in another folder: the install stays the same one.
     add(L"Cambiar programa…", [id] {
         const std::wstring exe = SetupPick(1);
@@ -12779,6 +12878,7 @@ void OpenOptions(const std::string& id) {
             }});
             rows.back().note = PackedNote(optionsGame, emu); // a compressed dump this one does not open
         }
+        if (!OnAndroid()) GameArgsRow(rows, optionsGame); // [android] an app is started with an intent, not a command line
         return rows;
     };
     auto information = [] {
@@ -16265,6 +16365,41 @@ bool DebugOverlays(const std::wstring& full) {
         // "Jugador" is made first when there is none.
         if (cfg.users.empty()) AddUser(L"Jugador");
         if (!cfg.users.empty()) UserRename(0);
+    } else if (name == L"entry-pcargs" || name == L"entry-emuargs" || name == L"entry-gameargs") {
+        // The entries of a command line's own words (tools/launchargs_test.sh):
+        // the first PC program's, the first configured emulator's, the first
+        // emulated game's; what was typed is read back from the configuration.
+        if (name == L"entry-pcargs") {
+            for (const Game& g : games)
+                if (g.pc) {
+                    const std::string id = g.id;
+                    AskArgs(L"Opciones de inicio del programa", g.args, [id](const std::wstring& s) { SetPcGameArgs(id, s); });
+                    break;
+                }
+        } else if (name == L"entry-emuargs") {
+            const std::vector<std::string> emus = ConfiguredEmus();
+            if (!emus.empty()) {
+                const std::string id = emus[0];
+                AskArgs(L"Opciones de inicio del emulador", cfg.emuArgs.count(id) ? cfg.emuArgs[id] : L"", [id](const std::wstring& s) {
+                    if (s.empty()) cfg.emuArgs.erase(id);
+                    else cfg.emuArgs[id] = s;
+                    SaveConfig();
+                });
+            }
+        } else {
+            for (const Game& g : games)
+                if (!g.pc) {
+                    const std::string id = g.id;
+                    AskArgs(L"Opciones de inicio de este juego", cfg.gameArgs.count(id) ? cfg.gameArgs[id] : L"",
+                            [id](const std::wstring& s) {
+                                if (s.empty()) cfg.gameArgs.erase(id);
+                                else cfg.gameArgs[id] = s;
+                                SaveConfig();
+                            });
+                    break;
+                }
+        }
+        if (!entry.open) return false;
     } else {
         return false;
     }
@@ -17156,7 +17291,7 @@ bool DebugEmus(const std::wstring& full) {
         if (colon != std::wstring::npos && picker.open) {
             const std::wstring which = full.substr(colon + 1);
             const std::wstring label = which == L"default" ? L"Usar como predeterminado" : which == L"rename" ? L"Cambiar nombre" : which == L"program" ? L"Cambiar programa…"
-                                     : which == L"folder" ? L"Cambiar la carpeta de datos…" : which == L"remove" ? L"Quitar de NSW-Home" : L"";
+                                     : which == L"folder" ? L"Cambiar la carpeta de datos…" : which == L"remove" ? L"Quitar de NSW-Home" : which == L"args" ? L"Opciones de inicio…" : L"";
             for (size_t i = 0; i < picker.items.size(); i++)
                 if (picker.items[i] == label) {
                     PickerChoose(static_cast<int>(i));

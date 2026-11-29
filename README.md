@@ -67,6 +67,30 @@ Change Program… to point it at the new file, keeping its name and the games th
 Native PC programs (for example recompiled games) can be added as games too; no emulator is
 needed for them.
 
+### Launch options
+
+Extra command-line words can be typed with the on-screen keyboard (or a real one) in three places:
+
+- **A PC program**: its options (+ on its tile) > Manage Program > Launch Options. The text goes on
+  the command line exactly as typed, after the program's quoted path: `"C:\Games\game.exe" <text>`.
+  Quotes are passed through as typed, so `-g "D:\My Games\a.nsp"` reaches the program as two words.
+- **An emulator install**: Settings > NSW-Home > the emulator's entry > Launch Options…. Used for
+  every game started with that install.
+- **One game**: its options > Emulator (or the NSW-Home section in identical mode) > Launch Options.
+  Used instead of the install's; empty it to go back to the install's.
+
+Where an emulator's words go: NSW-Home already starts the yuzu family as
+`<exe> [-u <n>] -f -g "<game>"` (Suyu: `-gamer -f -g "<game>"`) and the Ryujinx family as
+`<exe> [--profile "<name>"] [--hide-updates] --fullscreen "<game>"`. The typed words are put right
+before the game: before `-g "<game>"` in the yuzu family, before the game's path in the Ryujinx
+family, so a switch that takes a value gets the one typed after it. What NSW-Home already adds is
+left out of them so that nothing is given twice: `-f` / `--fullscreen`, `-g <file>` and any game
+file (`.nsp`, `.xci`, `.nsz`, `.xcz`, `.nca`, `.nro`, `.nso`), `-u <n>` / `--profile` / `-p <name>`
+when NSW-Home names the profile itself, and `-gamer` / `--hide-updates` where its own command line
+has them. A command such as `lichii.exe -f -g game.nsp` is therefore what NSW-Home already runs for
+Lichii; nothing has to be typed for it. On Android, emulators are started as apps, and these
+options are not offered.
+
 ## Supported game files
 
 NSW-Home looks in your game folders for `.nsp` and `.xci` dumps and for their compressed forms,

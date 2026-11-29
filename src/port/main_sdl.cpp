@@ -1087,7 +1087,7 @@ std::string LaunchGame(const std::string& id) {
         // The same arguments as on Windows (the user by name or by index, the
         // fork's and Suyu's extra switches), from the shared code.
         args = {exe};
-        for (std::string& a : port::SplitCommandLine(EmuLaunchArgs(emuId, port::Wide(port::NativePath(game->file)))))
+        for (std::string& a : port::SplitCommandLine(EmuLaunchArgs(emuId, port::Wide(port::NativePath(game->file)), game->id)))
             args.push_back(std::move(a));
     }
     size_t slash = exe.find_last_of('/');

@@ -1813,6 +1813,12 @@ std::string AddPcGame(const std::wstring& exe, const std::wstring& name) {
     return {};
 }
 
+void SetPcGameArgs(const std::string& id, const std::wstring& args) {
+    for (PcGame& g : cfg.pcGames)
+        if (g.id == id) g.args = TrimArgs(args);
+    SaveConfig();
+}
+
 void RenamePcGame(const std::string& id, const std::wstring& name) {
     for (PcGame& g : cfg.pcGames)
         if (g.id == id && !name.empty()) g.name = name;
@@ -2060,6 +2066,7 @@ void RemoveEmulator(const std::string& id) {
     for (auto it = cfg.perGame.begin(); it != cfg.perGame.end();)
         it = it->second == id ? cfg.perGame.erase(it) : std::next(it);
     emuNames.erase(id);
+    cfg.emuArgs.erase(id);
     if (EmuInstall* in = InstallOf(id)) {
         // Its id may be given to another program later: nothing said about this one stays.
         in->gone = true;
@@ -2099,11 +2106,85 @@ std::string GiveFirmware(const std::string& toId) {
     return {};
 }
 
-std::wstring EmuLaunchArgs(const std::string& emuId, const std::wstring& gameFile) {
+std::wstring TrimArgs(std::wstring s) {
+    for (wchar_t& c : s)
+        if (c == L'\t' || c == L'\r' || c == L'\n') c = L' ';
+    while (!s.empty() && s.back() == L' ') s.pop_back();
+    size_t lead = 0;
+    while (lead < s.size() && s[lead] == L' ') lead++;
+    return s.substr(lead);
+}
+
+// The words of a command line as typed, each kept with its own quotes, split
+// where the program's argv would be split (spaces outside quotes).
+std::vector<std::wstring> ArgWords(const std::wstring& s) {
+    std::vector<std::wstring> out;
+    std::wstring cur;
+    bool quoted = false, any = false;
+    for (wchar_t c : s) {
+        if (c == L'"') quoted = !quoted;
+        if (c == L' ' && !quoted) {
+            if (any) out.push_back(cur);
+            cur.clear();
+            any = false;
+            continue;
+        }
+        cur += c;
+        any = true;
+    }
+    if (any) out.push_back(cur);
+    return out;
+}
+
+// The words typed for a game started with an emulator: the game's own when it
+// has some, else the install's. What NSW-Home puts on the command line itself
+// is left out of them, so that nothing is said twice (or two games named): the
+// full-screen switch, the game (-g <file>, or a dump's file name), the
+// profile when NSW-Home names one, -gamer and --hide-updates when the install's
+// command line has them.
+std::wstring EmuExtraArgs(const std::string& emuId, const std::string& gameId, const EmuDef& def, bool namesUser) {
+    auto own = cfg.gameArgs.find(gameId);
+    auto inst = cfg.emuArgs.find(emuId);
+    const std::wstring typed = own != cfg.gameArgs.end() ? own->second : inst != cfg.emuArgs.end() ? inst->second : L"";
+    const std::wstring fmt = def.argsFmt;
+    std::vector<std::wstring> words = ArgWords(typed), kept;
+    auto unquoted = [](std::wstring w) {
+        w.erase(std::remove(w.begin(), w.end(), L'"'), w.end());
+        return w;
+    };
+    auto dump = [&](const std::wstring& w) {
+        static const wchar_t* const ends[] = {L".nsp", L".xci", L".nsz", L".xcz", L".nca", L".nro", L".nso"};
+        for (const wchar_t* e : ends)
+            if (EndsWithI(unquoted(w), e)) return true;
+        return false;
+    };
+    for (size_t i = 0; i < words.size(); i++) {
+        const std::wstring w = unquoted(words[i]);
+        const bool valued = (def.family == 'y' && (w == L"-g" || (namesUser && w == L"-u"))) ||
+                            (def.family == 'r' && namesUser && (w == L"--profile" || w == L"-p"));
+        if (valued) {
+            i++; // and its value
+            continue;
+        }
+        if (w == L"-f" || w == L"--fullscreen" || dump(w)) continue;
+        if ((w == L"-gamer" || w == L"--hide-updates") && fmt.find(w) != std::wstring::npos) continue;
+        kept.push_back(words[i]);
+    }
+    std::wstring out;
+    for (const std::wstring& w : kept) out += (out.empty() ? L"" : L" ") + w;
+    return out;
+}
+
+std::wstring EmuLaunchArgs(const std::string& emuId, const std::wstring& gameFile, const std::string& gameId) {
     const EmuDef* def = FindEmu(emuId);
     if (!def) return {};
     wchar_t args[2048], user[300] = L"";
-    swprintf_s(args, def->argsFmt, (L"\"" + gameFile + L"\"").c_str());
+    // The words typed by the user go right before the game: before "-g <file>"
+    // in the yuzu family, before the file itself in the Ryujinx family, after
+    // NSW-Home's own switches either way (so that a switch of theirs that
+    // takes a value gets the one typed after it, never the game).
+    std::wstring fmt = def->argsFmt;
+    const size_t at = fmt.find(L"%s");
     // Start the emulator as the profile the selected user is there (see the
     // rule with ProfileOf), so it loads that user's saves: by the name that
     // profile has in the emulator's own list in the Ryujinx family, by its
@@ -2131,6 +2212,16 @@ std::wstring EmuLaunchArgs(const std::string& emuId, const std::wstring& gameFil
         int index = YuzuUserIndex(*def, profile);
         if (index >= 0) swprintf_s(user, L"-u %d ", index);
     }
+    const std::wstring extra = EmuExtraArgs(emuId, gameId, *def, user[0] != 0);
+    if (!extra.empty() && at != std::wstring::npos && extra.size() < 1000) {
+        size_t put = at;
+        // "-g %s": the switch that names the game stays with it.
+        if (put >= 3 && fmt[put - 1] == L' ' && fmt.compare(put - 3, 2, L"-g") == 0) put -= 3;
+        std::wstring safe = extra;
+        for (size_t p = 0; (p = safe.find(L'%', p)) != std::wstring::npos; p += 2) safe.insert(p, 1, L'%');
+        fmt.insert(put, safe + L" ");
+    }
+    swprintf_s(args, fmt.c_str(), (L"\"" + gameFile + L"\"").c_str());
     return std::wstring(user) + args;
 }
 
@@ -2586,6 +2677,14 @@ void LoadConfig() {
 #endif
     if (const Json* o = j.get("perGame"))
         for (const auto& kv : o->obj) cfg.perGame[kv.first] = kv.second.str;
+    cfg.emuArgs.clear();
+    cfg.gameArgs.clear();
+    if (const Json* o = j.get("emuArgs"))
+        for (const auto& kv : o->obj)
+            if (!kv.second.str.empty()) cfg.emuArgs[kv.first] = Widen(kv.second.str);
+    if (const Json* o = j.get("gameArgs"))
+        for (const auto& kv : o->obj)
+            if (!kv.second.str.empty()) cfg.gameArgs[kv.first] = Widen(kv.second.str);
     if (const Json* o = j.get("console"))
         for (const auto& kv : o->obj) cfg.console[kv.first] = kv.second.str;
     if (const Json* o = j.get("played"))
@@ -2718,6 +2817,17 @@ void SaveConfig() {
     for (const auto& kv : cfg.perGame) {
         o += (first ? "" : ", ") + Quote(kv.first) + ": " + Quote(kv.second);
         first = false;
+    }
+    // Extra words for an install's command line and a game's own (see
+    // EmuLaunchArgs): the keys are only written when there is something in them.
+    for (const auto* m : {&cfg.emuArgs, &cfg.gameArgs}) {
+        if (m->empty()) continue;
+        o += std::string("},\n  \"") + (m == &cfg.emuArgs ? "emuArgs" : "gameArgs") + "\": {";
+        first = true;
+        for (const auto& kv : *m) {
+            o += (first ? "" : ", ") + Quote(kv.first) + ": " + Quote(kv.second);
+            first = false;
+        }
     }
     o += "},\n  \"console\": {";
     first = true;
