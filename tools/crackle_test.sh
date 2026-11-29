@@ -24,5 +24,11 @@ else
 fi
 echo "== new"; ./$EXE $1
 echo "== old (must fail)"
-if ./$EXE --old $1; then echo "the old queue passed: the test does not catch the bug"; exit 1; fi
+# These runs are meant to fail: their closing "FAILED" is shown as expected.
+expect() { sed 's/^FAILED$/failed, as expected/' build/crackle_run.txt; }
+if ./$EXE --old $1 > build/crackle_run.txt; then expect; echo "the old queue passed: the test does not catch the bug"; exit 1; fi
+expect
+echo "== 0.3.3 stream open (must fail)"
+if ./$EXE --cold $1 > build/crackle_run.txt; then expect; echo "the 0.3.3 stream open passed: the test does not catch the first-sound crackle"; exit 1; fi
+expect
 echo "crackle_test: ok"
