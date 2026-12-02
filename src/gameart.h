@@ -2,9 +2,10 @@
 // gets the square tile a console game has, from what the store it came from
 // keeps of it (Steam's library cache, Epic's catalog), from the store's public
 // image servers when that is not on this PC, and from the program's own icon
-// as the last resort. Nothing of a store's is ever written: its folders are
-// only read. Everything here may run on any thread (nothing of the drawing's or
-// of `cfg` is touched) and blocks: it is meant for a worker.
+// as the last resort. Custom programs may also search SteamGridDB using the
+// user's optional local API key. Nothing of a store's is ever written: its
+// folders are only read. Everything here may run on any thread (nothing of the
+// drawing's or of `cfg` is touched) and blocks: it is meant for a worker.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -43,6 +44,22 @@ std::wstring EpicLaunchUrl(const EpicApp& app);
 // The game's pictures in the launcher's catalog cache (Data\Catalog\catcache.bin),
 // best for a tile first: the tall box, the wide box, the thumbnail.
 std::vector<std::string> EpicImageUrls(const EpicApp& app);
+
+struct SteamGridGame {
+    std::string id;
+    std::wstring name;
+};
+struct SteamGridImage {
+    std::string url;
+    std::string thumb;
+    std::string id;
+    int width = 0, height = 0;
+};
+// SteamGridDB searches use the user's local API key. Both calls are intended
+// for a worker thread and return an error string, or "" with their results.
+std::string SteamGridGames(const std::wstring& name, const std::string& apiKey, std::vector<SteamGridGame>& out);
+std::string SteamGridImages(const std::string& gameId, const std::string& apiKey, int resolution,
+                            std::vector<SteamGridImage>& out);
 
 // Whether a picture may be fetched from there: https on the stores' public image
 // servers, or a file:// address. Nothing else is ever asked for.

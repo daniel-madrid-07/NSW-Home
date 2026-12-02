@@ -2815,6 +2815,9 @@ float GearTurn(float age) {
 std::string Cos(const std::string& id, const std::string& def);
 void SetCos(const std::string& id, const std::string& v);
 void Pick(const std::wstring& title, std::vector<std::wstring> items, int cur, std::function<void(int)> done);
+void PickWithImages(const std::wstring& title, std::vector<std::wstring> items,
+                    std::vector<std::vector<uint8_t>> images,
+                    std::function<void(int)> done);
 bool PickerShown();
 void PickerButton(Btn b);
 void SetPickerMarks(std::vector<char> marks, int sel);
@@ -5835,15 +5838,20 @@ struct Picker {
     bool open = false;
     std::wstring title;
     std::vector<std::wstring> items;
+    std::vector<gfx::Img> previews;
     int cur = -1, sel = 0, first = 0;
     std::function<void(int)> done;
     double at = 0;
+    int labelScrollSel = -1;
+    double labelScrollAt = 0;
     std::vector<char> marks; // rows ticked besides `cur` (a list of several choices)
 } picker;
 
 bool PickerShown() { return picker.open; }
 
 void Pick(const std::wstring& title, std::vector<std::wstring> items, int cur, std::function<void(int)> done) {
+    picker.previews.clear();
+    picker.done = nullptr;
     picker.open = true;
     picker.title = title;
     picker.items = std::move(items);
@@ -5853,7 +5861,20 @@ void Pick(const std::wstring& title, std::vector<std::wstring> items, int cur, s
     picker.first = 0;
     picker.done = std::move(done);
     picker.at = now;
+    picker.labelScrollSel = picker.sel;
+    picker.labelScrollAt = now;
     Touch();
+}
+
+void PickWithImages(const std::wstring& title, std::vector<std::wstring> items,
+                    std::vector<std::vector<uint8_t>> images,
+                    std::function<void(int)> done) {
+    Pick(title, std::move(items), -1, std::move(done));
+    picker.previews.resize(picker.items.size());
+    for (size_t i = 0; i < picker.previews.size() && i < images.size(); ++i) {
+        picker.previews[i].mem = std::move(images[i]);
+        picker.previews[i].maxSize = 96;
+    }
 }
 
 bool PickerOpen() {
@@ -5868,8 +5889,9 @@ void SetPickerMarks(std::vector<char> marks, int sel) {
 
 void PickerChoose(int i) {
     picker.open = false;
-    auto done = picker.done;
+    auto done = std::move(picker.done);
     picker.done = nullptr;
+    picker.previews.clear();
     if (done) done(i);
     Touch();
 }
@@ -5887,6 +5909,10 @@ void DrawPicker() {
     const float bw = 560, bh = titleH + vis * rowH + 16, bx = (W - bw) / 2, by = (H - bh) / 2;
     if (picker.sel < picker.first) picker.first = picker.sel;
     if (picker.sel >= picker.first + vis) picker.first = picker.sel - vis + 1;
+    if (picker.labelScrollSel != picker.sel) {
+        picker.labelScrollSel = picker.sel;
+        picker.labelScrollAt = now;
+    }
     if (a < 1) PushLayer(a);
     RRect(bx, by, bw, bh, S2() ? 8.0f : 5.0f, T.dialog);
     if (titleH > 0) {
@@ -5911,7 +5937,37 @@ void DrawPicker() {
         if (v > 0) Line(bx + 24, y + 0.5f, bx + bw - 24, y + 0.5f, T.sep, 1);
         if (focused && S2() && !PointerMode()) RRect(bx + 10, y + 2, bw - 20, rowH - 3, 6, T.focusBg);
         const bool ticked = i == picker.cur || (i < static_cast<int>(picker.marks.size()) && picker.marks[i]);
-        Text(picker.items[i], bx + 36, y, bw - 120, rowH, 21.5f, ticked ? T.accent : T.text);
+        const bool hasPreview = i < static_cast<int>(picker.previews.size()) && !picker.previews[i].empty();
+        if (hasPreview) Image(picker.previews[i], bx + 18, y + 6, 48, 48, 1.0f, 0, 4);
+        const float labelX = bx + (hasPreview ? 78.0f : 36.0f);
+        const float labelW = bw - (hasPreview ? 162.0f : 120.0f);
+        const float labelTextW = TextWidth(picker.items[i], 21.5f);
+        if (focused && labelTextW > labelW) {
+            constexpr double pause = 0.7;
+            constexpr double startDelay = 0.65;
+            constexpr double speed = 36.0;
+            const float overflow = labelTextW - labelW;
+            const double travel = overflow / speed;
+            const double cycle = 2 * pause + 2 * travel;
+            const double elapsed = (std::max)(0.0, now - picker.labelScrollAt - startDelay);
+            const double phase = std::fmod(elapsed, cycle);
+            float offset = 0;
+            if (phase < pause) {
+                offset = 0;
+            } else if (phase < pause + travel) {
+                offset = overflow * static_cast<float>((phase - pause) / travel);
+            } else if (phase < 2 * pause + travel) {
+                offset = overflow;
+            } else {
+                offset = overflow * static_cast<float>(1 - (phase - 2 * pause - travel) / travel);
+            }
+            Touch();
+            PushClip(labelX, y, labelW, rowH);
+            Text(picker.items[i], labelX - offset, y, labelTextW + 4, rowH, 21.5f, ticked ? T.accent : T.text);
+            PopClip();
+        } else {
+            Text(picker.items[i], labelX, y, labelW, rowH, 21.5f, ticked ? T.accent : T.text);
+        }
         if (ticked) {
             float cx = bx + bw - 52, cy = y + rowH / 2;
             Line(cx - 9, cy, cx - 3, cy + 7, T.accent, 2.6f);
@@ -5957,6 +6013,8 @@ void PickerButton(Btn b) {
     case Btn::B:
         PlaySfx(Sfx::Back);
         picker.open = false;
+        picker.previews.clear();
+        picker.done = nullptr;
         break;
     default: break;
     }
@@ -6834,7 +6892,14 @@ void DrawOptionsPanel(ListPage& p, float dt) {
     if (stack.size() >= 2) {
         bool was = suppressCursor;
         suppressCursor = was || optCloseAt >= 0 || t >= 11.0f / 60.0f - 0.004f;
-        DrawScreen(stack[stack.size() - 2], 0);
+        size_t below = stack.size() - 2;
+        if (stack.back() == Scr::Extra && stack[below] == Scr::Options) {
+            if (below > 0)
+                --below;
+            else
+                below = stack.size();
+        }
+        if (below < stack.size() - 1) DrawScreen(stack[below], 0);
         suppressCursor = was;
         hits.clear();
     }
@@ -8877,6 +8942,7 @@ bool ScConsoleRow(Row& r, const std::string& id, bool all) {
 //                        user past a one-hour limit: A on a game shows the notice
 //   pin1234-<state>      any state with the parental control on (PIN 1234), no limit
 //   sc-net sc-tone sc-mic sc-order sc-busy sc-pin   Settings with that box open
+//   sc-options-busy   a game's options with that box open
 //   sc-reached           the home menu with the limit notice up
 bool DebugSc(const std::wstring& name) {
     if (!scTest) {
@@ -8950,6 +9016,12 @@ bool DebugSc(const std::wstring& name) {
         sc.pos = 1;
     } else if (name == L"sc-busy") {
         openIn("data");
+        ScRun(L"Copiando los datos de guardado…", [] {}, nullptr);
+        sc.hold = true;
+    } else if (name == L"sc-options-busy") {
+        if (games.empty()) return false;
+        OpenOptions(games[0].id);
+        optOpenAt = now - 1;
         ScRun(L"Copiando los datos de guardado…", [] {}, nullptr);
         sc.hold = true;
     } else if (name == L"sc-reached") {
@@ -14123,8 +14195,18 @@ void PcArtPoll() {
     }
     for (const PcArtDone& d : done) {
         bool kept = false;
-        for (const PcGame& p : cfg.pcGames) kept = kept || p.id == d.id;
+        bool steamGrid = false;
+        for (const PcGame& p : cfg.pcGames) {
+            if (p.id == d.id) {
+                kept = true;
+                steamGrid = p.art.rfind("steamgriddb:", 0) == 0;
+            }
+        }
         if (!kept) { // removed meanwhile
+            if (!d.made.empty()) DeleteFileW(d.made.c_str());
+            continue;
+        }
+        if (steamGrid) {
             if (!d.made.empty()) DeleteFileW(d.made.c_str());
             continue;
         }
@@ -14148,7 +14230,9 @@ void PcArtStart() {
     };
     std::vector<Job> jobs;
     for (const PcGame& p : cfg.pcGames) {
-        if (!p.aumid.empty() || pcArtTried.count(p.id) || HasUserImage(p.id)) continue;
+        if (!p.aumid.empty() || pcArtTried.count(p.id) || HasUserImage(p.id) ||
+            p.art.rfind("steamgriddb:", 0) == 0)
+            continue;
         const Game* g = FindGame(p.id);
         if (!g || ConsoleTwin(*g, games)) continue; // the console game's picture is the one shown
         const bool retry = p.art == "retry" || p.art == "icon-retry";
@@ -14194,6 +14278,167 @@ void GameImageRows(std::vector<Row>& rows, const std::string& id) {
         }});
 }
 
+std::string PcGridToken() {
+    static std::atomic<uint64_t> serial{0};
+    FILETIME stamp{};
+    GetSystemTimeAsFileTime(&stamp);
+    const uint64_t value = (static_cast<uint64_t>(stamp.dwHighDateTime) << 32 | stamp.dwLowDateTime) ^
+                           (static_cast<uint64_t>(GetCurrentProcessId()) << 32) ^
+                           serial.fetch_add(1, std::memory_order_relaxed);
+    char token[17];
+    snprintf(token, sizeof token, "%016llx", static_cast<unsigned long long>(value));
+    return token;
+}
+
+void PcGridSelect(const std::string& id, const std::string& sgdbId) {
+    struct Result {
+        std::string error;
+        std::vector<art::SteamGridImage> images;
+        std::vector<std::vector<uint8_t>> previews;
+    };
+    auto result = std::make_shared<Result>();
+    const std::string key = cfg.steamGridDbApiKey;
+    const int resolution = cfg.steamGridDbResolution;
+    const std::string previewBatch = PcGridToken();
+    ScRun(L"Buscando carátulas en SteamGridDB…",
+          [result, sgdbId, key, resolution, previewBatch] {
+              result->error = art::SteamGridImages(sgdbId, key, resolution, result->images);
+              if (!result->error.empty()) return;
+              result->previews.resize(result->images.size());
+              const std::wstring icons = DataDir() + L"\\icons";
+              const std::wstring scratch = icons + L"\\fetch";
+              if (!pchost::MakeDir(icons) || !pchost::MakeDir(scratch)) return;
+              for (size_t i = 0; i < result->images.size(); ++i) {
+                  if (result->images[i].thumb.empty()) continue;
+                  const std::wstring file = scratch + L"\\sgdb_thumb_" + Widen(previewBatch) + L"_" +
+                                            std::to_wstring(i) + L".img";
+                  if (art::Fetch(result->images[i].thumb, file).empty()) {
+                      std::string bytes;
+                      if (pchost::ReadText(file, bytes) && !bytes.empty() && bytes.size() <= (4u << 20))
+                          result->previews[i].assign(bytes.begin(), bytes.end());
+                  }
+                  DeleteFileW(file.c_str());
+              }
+          },
+          [result, id, sgdbId, resolution] {
+              if (!result->error.empty()) {
+                  Info(result->error == "NOT_FOUND" ? L"SteamGridDB rechazó la clave API. Comprueba que sea válida."
+                                                     : L"No se pudieron obtener las carátulas de SteamGridDB.");
+                  return;
+              }
+              if (result->images.empty()) {
+                  std::wstring message = LangText(
+                      L"No se encontraron carátulas cuadradas de SteamGridDB con la resolución seleccionada (%1).");
+                  const std::wstring size = std::to_wstring(resolution) + L" × " + std::to_wstring(resolution);
+                  const size_t marker = message.find(L"%1");
+                  if (marker != std::wstring::npos) message.replace(marker, 2, size);
+                  Info(message);
+                  return;
+              }
+              std::vector<std::wstring> choices;
+              for (size_t i = 0; i < result->images.size(); ++i) {
+                  const art::SteamGridImage& image = result->images[i];
+                  std::wstring label = LangText(L"Carátula de SteamGridDB %1 (%2×%3)");
+                  const auto replace = [&label](const wchar_t* marker, const std::wstring& value) {
+                      const size_t at = label.find(marker);
+                      if (at != std::wstring::npos) label.replace(at, wcslen(marker), value);
+                  };
+                  replace(L"%1", std::to_wstring(i + 1));
+                  replace(L"%2", std::to_wstring(image.width));
+                  replace(L"%3", std::to_wstring(image.height));
+                  if (!image.id.empty()) label += L" (#" + Widen(image.id) + L")";
+                  choices.push_back(std::move(label));
+              }
+              PickWithImages(L"Elige una carátula", choices, std::move(result->previews),
+                             [result, id, sgdbId](int choice) {
+                  if (choice < 0 || choice >= static_cast<int>(result->images.size())) return;
+                  const std::wstring scratchDir = DataDir() + L"\\icons\\fetch";
+                  const std::wstring downloaded =
+                      scratchDir + L"\\sgdb_" + Widen(id.substr(id.find(':') + 1)) + L".img";
+                  const std::string token = PcGridToken();
+                  const std::wstring dest = PcSteamGridFile(id, token);
+                  if (dest.empty()) {
+                      Info(L"No se pudo guardar la carátula.");
+                      return;
+                  }
+                  const std::wstring made = dest + L".new.png";
+                  auto status = std::make_shared<std::string>();
+                  const std::string url = result->images[static_cast<size_t>(choice)].url;
+                  ScRun(L"Descargando la carátula…",
+                        [status, url, downloaded, made, scratchDir] {
+                            if (!pchost::MakeDir(DataDir() + L"\\icons") || !pchost::MakeDir(scratchDir)) *status = "IO";
+                            else *status = art::Fetch(url, downloaded);
+                            if (status->empty() && !art::ComposeTile(downloaded, art::Kind::Cover, art::kTileSide, made))
+                                *status = "IMAGE";
+                            DeleteFileW(downloaded.c_str());
+                        },
+                        [status, id, made, sgdbId, dest, token] {
+                            const bool stillListed = std::any_of(cfg.pcGames.begin(), cfg.pcGames.end(),
+                                                                 [&id](const PcGame& game) { return game.id == id; });
+                            if (!status->empty() || !stillListed || HasUserImage(id)) {
+                                DeleteFileW(made.c_str());
+                                if (!status->empty())
+                                    Info(L"No se pudo descargar o procesar la carátula de SteamGridDB.\n\n" + Widen(*status));
+                                return;
+                            }
+                            if (!MoveFileExW(made.c_str(), dest.c_str(), 0)) {
+                                const DWORD moveError = GetLastError();
+                                DeleteFileW(made.c_str());
+                                std::wstring detail = LangText(L"Windows error: %1");
+                                const size_t marker = detail.find(L"%1");
+                                if (marker != std::wstring::npos)
+                                    detail.replace(marker, 2, std::to_wstring(moveError));
+                                Info(L"No se pudo guardar la carátula.\n\n" + detail);
+                                return;
+                            }
+                            SetPcGameArt(id, "steamgriddb:" + sgdbId + ":" + token);
+                            RefreshGameIcons(dest);
+                        });
+              });
+          });
+}
+
+void PcGridSearch(const std::string& id) {
+    if (cfg.steamGridDbApiKey.empty() || HasUserImage(id)) return;
+    const auto found = std::find_if(cfg.pcGames.begin(), cfg.pcGames.end(),
+                                    [&id](const PcGame& game) { return game.id == id; });
+    if (found == cfg.pcGames.end()) return;
+    art::SteamApp steam;
+    art::EpicApp epic;
+    if (art::SteamAppOf(found->exe, steam) || art::EpicAppOf(found->exe, epic)) return;
+    const std::wstring name = found->name;
+    const std::string key = cfg.steamGridDbApiKey;
+    struct Result {
+        std::string error;
+        std::vector<art::SteamGridGame> games;
+    };
+    auto result = std::make_shared<Result>();
+    ScRun(L"Buscando el juego en SteamGridDB…",
+          [result, name, key] { result->error = art::SteamGridGames(name, key, result->games); },
+          [result, id] {
+              if (!result->error.empty()) {
+                  Info(result->error == "NOT_FOUND" ? L"SteamGridDB rechazó la clave API. Comprueba que sea válida."
+                                                     : L"No se pudo buscar el juego en SteamGridDB.");
+                  return;
+              }
+              if (result->games.empty()) {
+                  Info(L"No se encontraron juegos con ese nombre en SteamGridDB.");
+                  return;
+              }
+              if (result->games.size() == 1) {
+                  PcGridSelect(id, result->games.front().id);
+                  return;
+              }
+              std::vector<std::wstring> choices;
+              for (const art::SteamGridGame& game : result->games)
+                  choices.push_back(game.name + L" (#" + Widen(game.id) + L")");
+              Pick(L"Elige el juego de SteamGridDB", choices, -1, [result, id](int choice) {
+                  if (choice >= 0 && choice < static_cast<int>(result->games.size()))
+                      PcGridSelect(id, result->games[static_cast<size_t>(choice)].id);
+              });
+          });
+}
+
 // Makes the program a picker returned a PC game: its name is taken from the
 // program itself, its picture is looked for once it is listed (PcArtStart).
 // False when nothing was added.
@@ -14215,6 +14460,7 @@ bool PcAdd(const std::wstring& exe) {
         Info(L"No se encuentra ese programa.");
         return false;
     }
+    PcGridSearch(id);
     return true;
 }
 
@@ -14355,10 +14601,13 @@ void GameArgsRow(std::vector<Row>& rows, const std::string& gameId) {
 void PcOptions() {
     // Whether it is an Epic Games Launcher game, read once (its manifests are files).
     auto epic = std::make_shared<bool>(false), epicAuth = std::make_shared<bool>(false);
+    auto steam = std::make_shared<bool>(false);
     if (Game* g = FindGame(optionsGame)) {
         art::EpicApp app;
         *epic = g->aumid.empty() && art::EpicAppOf(g->file, app);
         *epicAuth = *epic && app.requiresAuth;
+        art::SteamApp steamApp;
+        *steam = g->aumid.empty() && art::SteamAppOf(g->file, steamApp);
     }
     auto information = [] {
         std::vector<Row> rows;
@@ -14376,7 +14625,7 @@ void PcOptions() {
         rows.push_back({L"Última partida", DateOf(game->last), nullptr});
         return rows;
     };
-    auto manage = [epic, epicAuth] {
+    auto manage = [epic, epicAuth, steam] {
         std::vector<Row> rows;
         Game* game = FindGame(optionsGame);
         if (!game) return rows;
@@ -14393,6 +14642,7 @@ void PcOptions() {
                 RenamePcGame(id, s);
                 if (Game* named = FindGame(id)) named->name = s;
                 if (optionsGame == id) options.title = s;
+                PcGridSearch(id);
             };
         }});
         if (!OnAndroid()) { // [android] no programs of its own are started there
@@ -14407,7 +14657,30 @@ void PcOptions() {
                                             : L"Se pasan tal cual a la aplicación al iniciarla. No todas las aplicaciones las usan.";
             rows.push_back(args);
         }
+#ifdef _WIN32
+        if (game->aumid.empty()) {
+            Row native = TogRow(LangText(L"Usar la ventana nativa del juego"), game->nativeWindow, [id] {
+                for (PcGame& saved : cfg.pcGames)
+                    if (saved.id == id) {
+                        saved.nativeWindow = !saved.nativeWindow;
+                        if (Game* current = FindGame(id)) current->nativeWindow = saved.nativeWindow;
+                        break;
+                    }
+                SaveConfig();
+            }, LangText(L"Se aplicará en el próximo inicio. NSW-Home se oculta mientras juegas; usa el atajo de teclado para volver."));
+            rows.push_back(std::move(native));
+        }
+#endif
         GameImageRows(rows, id);
+        if (game->aumid.empty() && !*steam && !*epic) {
+            rows.push_back({L"Buscar carátula en SteamGridDB", L"", [id] {
+                if (cfg.steamGridDbApiKey.empty()) {
+                    Info(L"Configura primero la clave API en Ajustes > NSW-Home.");
+                    return;
+                }
+                PcGridSearch(id);
+            }});
+        }
         if (*epic) {
             // An Epic Games Launcher game: through the launcher (by default when
             // its manifest says it needs it) or its program itself.
@@ -14649,6 +14922,90 @@ std::vector<Row> NSWHomeRows() {
         cfg.sounds = !cfg.sounds;
         SaveConfig();
     }));
+    rows.push_back(ValRow(L"Clave API de SteamGridDB", cfg.steamGridDbApiKey.empty() ? L"No configurada" : L"Configurada", [] {
+        AskArgs(L"Clave API de SteamGridDB", Widen(cfg.steamGridDbApiKey), [](const std::wstring& value) {
+            cfg.steamGridDbApiKey = Narrow(TrimArgs(value));
+            SaveConfig();
+        });
+    }));
+    rows.push_back(ValRow(L"Resolución de cover SteamGridDB",
+                          std::to_wstring(cfg.steamGridDbResolution) + L"×" +
+                              std::to_wstring(cfg.steamGridDbResolution),
+                          [] {
+                              const int selected = cfg.steamGridDbResolution == 512 ? 0 : 1;
+                              Pick(L"Resolución de cover SteamGridDB", {L"512×512", L"1024×1024"}, selected,
+                                   [](int choice) {
+                                       if (choice < 0 || choice > 1) return;
+                                       cfg.steamGridDbResolution = choice == 0 ? 512 : 1024;
+                                       SaveConfig();
+                                   });
+                          }));
+#ifdef _WIN32
+    {
+        auto keyboardValue = [] {
+            if (cfg.homeKeyboardKeys.empty()) return LangText(L"Off");
+            std::wstring out;
+            for (int vk : cfg.homeKeyboardKeys) {
+                std::wstring key;
+                if (vk >= 'A' && vk <= 'Z') key = static_cast<wchar_t>(vk);
+                else if (vk >= '0' && vk <= '9') key = static_cast<wchar_t>(vk);
+                else if (vk >= VK_F1 && vk <= VK_F24) key = L"F" + std::to_wstring(vk - VK_F1 + 1);
+                else if (vk == VK_LSHIFT) key = L"Left Shift";
+                else if (vk == VK_RSHIFT) key = L"Right Shift";
+                else if (vk == VK_LCONTROL) key = L"Left Ctrl";
+                else if (vk == VK_RCONTROL) key = L"Right Ctrl";
+                else if (vk == VK_LMENU) key = L"Left Alt";
+                else if (vk == VK_RMENU) key = L"Right Alt";
+                else if (vk == VK_SHIFT) key = L"Shift";
+                else if (vk == VK_CONTROL) key = L"Ctrl";
+                else if (vk == VK_MENU) key = L"Alt";
+                else if (vk == VK_LWIN || vk == VK_RWIN) key = L"Win";
+                else {
+                    wchar_t name[64] = {};
+                    const UINT scan = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_VSC);
+                    if (GetKeyNameTextW(static_cast<LONG>(scan << 16), name, ARRAYSIZE(name))) key = name;
+                    else key = L"VK " + std::to_wstring(vk);
+                }
+                if (!out.empty()) out += L" + ";
+                out += key;
+            }
+            lang::Ignore(out);
+            return out;
+        };
+        auto gamepadValue = [] {
+            if (!cfg.homePadButtons) return LangText(L"Off");
+            static const struct { uint16_t bit; const wchar_t* name; } buttons[] = {
+                {0x0001, L"↑"}, {0x0002, L"↓"}, {0x0004, L"←"}, {0x0008, L"→"},
+                {0x0010, L"Start"}, {0x0020, L"Select"}, {0x0040, L"L3"}, {0x0080, L"R3"},
+                {0x0100, L"LB"}, {0x0200, L"RB"}, {0x0400, L"Guide"}, {0x1000, L"A"},
+                {0x2000, L"B"}, {0x4000, L"X"}, {0x8000, L"Y"}};
+            std::wstring out;
+            for (const auto& button : buttons)
+                if (cfg.homePadButtons & button.bit) {
+                    if (!out.empty()) out += L" + ";
+                    out += button.name;
+                }
+            lang::Ignore(out);
+            return out;
+        };
+        auto edit = [](bool keyboard) {
+            const std::wstring title = LangText(keyboard ? L"Keyboard shortcut" : L"Controller shortcut");
+            Pick(title, {LangText(L"Capture combination"), LangText(L"Off")}, 0, [keyboard](int choice) {
+                if (choice == 0) {
+                    BeginHomeShortcutCapture(keyboard);
+                    Info(LangText(keyboard ? L"Hold the desired keyboard keys together, then release them to save."
+                                           : L"Hold the desired controller buttons together, then release them to save."));
+                } else if (choice == 1) {
+                    if (keyboard) cfg.homeKeyboardKeys.clear();
+                    else cfg.homePadButtons = 0;
+                    SaveConfig();
+                }
+            });
+        };
+        rows.push_back(ValRow(LangText(L"Keyboard shortcut"), keyboardValue(), [edit] { edit(true); }));
+        rows.push_back(ValRow(LangText(L"Controller shortcut"), gamepadValue(), [edit] { edit(false); }));
+    }
+#endif
     if (!OnAndroid()) { // [android] always full screen, on the one display: neither row
     rows.push_back(TogRow(L"Pantalla completa", cfg.fullscreen, [] {
         cfg.fullscreen = !cfg.fullscreen;
@@ -22695,6 +23052,10 @@ void OnHomePressed() {
     for (int i = 0; i < static_cast<int>(games.size()) && i < 12; i++)
         if (games[i].id == runningId) gi = i;
     Touch();
+}
+
+void OnHomeShortcutCaptureFinished(bool saved) {
+    Info(LangText(saved ? L"Shortcut saved." : L"Shortcut capture timed out; no change was made."));
 }
 
 bool MenuLeaving() {

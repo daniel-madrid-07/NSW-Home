@@ -105,6 +105,7 @@ HWND gameHwnd = nullptr;    // the emulator's main window, once found
 // window of its own (RenderSurface): when that closes, the game is this again.
 HWND gameMainHwnd = nullptr;
 bool gamePc = false;        // what is running is a PC game, not an emulator (see "PC games" below)
+bool gameNativeWindow = false; // this PC game's window is handed to Windows unchanged
 // A Microsoft Store app or game running: its package family. Its processes are the
 // game's (it has no job of ours), and a UWP app's window is the frame the shell's
 // ApplicationFrameHost draws around it (see GameWindowPid).
@@ -879,12 +880,12 @@ HWND GameWindow() {
 // screen its window is owned by ours, which has the same effect.
 void HideGameWindow(HWND game) {
     if (!game) return;
-    AdoptGameWindow(game);
+    if (!gameNativeWindow) AdoptGameWindow(game);
     // Removing the taskbar button is a request to the shell, so it works
     // even while the emulator is too busy loading to answer its own window
     // messages. Hiding is posted, never sent: a sent message would freeze the
     // menu until the emulator got round to it.
-    if (taskbar) taskbar->DeleteTab(game);
+    if (taskbar && !gameNativeWindow) taskbar->DeleteTab(game);
     if (IsWindowVisible(game)) ShowWindowAsync(game, SW_HIDE);
 }
 
@@ -907,6 +908,7 @@ void HideAllGameWindows() {
 // hidden outright, because the emulator only reveals its render surface (our
 // "the game is drawing" signal) inside a visible window.
 void ConcealGameWindow(HWND h) {
+    if (gameNativeWindow) return;
     Slow slow{L"removing the emulator's taskbar button"};
     // The button first: that is a request to the shell and returns at once,
     // while taking ownership can wait several hundred milliseconds on an
@@ -979,7 +981,7 @@ void PlaceOnMenuScreen(HWND game) {
 // Called by Windows the moment the emulator shows a window, so it can be
 // hidden (or adopted) before it has a chance to reach the taskbar.
 HWINEVENTHOOK showHook = nullptr;
-void ShowGameWindow(HWND game);
+void ShowGameWindow(HWND game, bool takeFocus = false);
 
 void CALLBACK OnEmulatorShow(HWINEVENTHOOK, DWORD, HWND h, LONG idObject, LONG, DWORD, DWORD) {
     if (idObject != OBJID_WINDOW || !h || !gameProc) return;
@@ -995,8 +997,10 @@ void CALLBACK OnEmulatorShow(HWINEVENTHOOK, DWORD, HWND h, LONG idObject, LONG, 
     // taskbar would never list it: the call then waits on the emulator while it
     // is busiest, the menu froze for up to 84 s in two starts out of five, and
     // the momentary taskbar button still appeared. Do not move this.)
-    if (taskbar && !GameMayShow()) taskbar->DeleteTab(h); // at once, before the slower call below
-    AdoptGameWindow(h);
+    if (!gameNativeWindow) {
+        if (taskbar && !GameMayShow()) taskbar->DeleteTab(h); // at once, before the slower call below
+        AdoptGameWindow(h);
+    }
     // The first proper window the emulator shows is the game window.
     if (!gameHwnd && LooksLikeMainWindow(h)) gameHwnd = h;
     if (GameMayShow()) {
@@ -1009,12 +1013,14 @@ void CALLBACK OnEmulatorShow(HWINEVENTHOOK, DWORD, HWND h, LONG idObject, LONG, 
     }
 }
 
-void ShowGameWindow(HWND game) {
+void ShowGameWindow(HWND game, bool takeFocus) {
     if (!game) return;
-    AdoptGameWindow(game);
+    if (!gameNativeWindow) AdoptGameWindow(game);
     // SW_SHOWNA when someone else has the focus, so appearing never steals it.
-    ShowWindowAsync(game, OursHasFocus() ? SW_SHOW : SW_SHOWNA);
-    if (taskbar) taskbar->DeleteTab(game);
+    const bool take = takeFocus || OursHasFocus();
+    ShowWindowAsync(game, take ? SW_SHOW : SW_SHOWNA);
+    if (taskbar && !gameNativeWindow) taskbar->DeleteTab(game);
+    if (take && gameNativeWindow) SetForegroundWindow(game);
 }
 
 // Alt+F4 ends NSW-Home, game included. Windows will not hand Alt+F4 out as a
@@ -1127,6 +1133,7 @@ void OnGameExited() {
     gameProc = gameJob = nullptr;
     gameHwnd = gameMainHwnd = nullptr;
     gamePc = false;
+    gameNativeWindow = false;
     gameFamily.clear();
     storePids.clear();
     if (showHook) UnhookWinEvent(showHook);
@@ -2994,11 +3001,13 @@ void Reveal(HWND game) {
         return;
     }
     Log(L"revealed");
+    const bool take = OursHasFocus();
     menuHiddenForGame = true;
-    windowVisible = false; // the menu stops drawing; its window stays as the game's owner
+    windowVisible = false;
     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    ShowGameWindow(game);
-    if (game && OursHasFocus()) SetForegroundWindow(game);
+    if (gameNativeWindow) ShowWindow(hwnd, SW_HIDE);
+    ShowGameWindow(game, take);
+    if (game && take && !gameNativeWindow) SetForegroundWindow(game);
 }
 
 // ---- PC games -------------------------------------------------------------
@@ -3494,6 +3503,35 @@ static void GameHomeKey() {
     GameHomeStep(true, true, NowMs(), true);
 }
 
+enum class HomeShortcutCapture { None, Keyboard, Gamepad };
+static HomeShortcutCapture homeShortcutCapture = HomeShortcutCapture::None;
+static ULONGLONG homeShortcutCaptureStarted = 0, homeShortcutLastInput = 0;
+static bool homeShortcutCaptureArmed = false, homeShortcutCaptureSawInput = false;
+static std::vector<int> homeShortcutKeysSeen;
+static WORD homeShortcutButtonsSeen = 0;
+
+static void BeginHomeShortcutCaptureInternal(bool keyboard) {
+    homeShortcutCapture = keyboard ? HomeShortcutCapture::Keyboard : HomeShortcutCapture::Gamepad;
+    homeShortcutCaptureStarted = GetTickCount64();
+    homeShortcutLastInput = 0;
+    homeShortcutCaptureArmed = false;
+    homeShortcutCaptureSawInput = false;
+    homeShortcutKeysSeen.clear();
+    homeShortcutButtonsSeen = 0;
+}
+
+static void ReadHeldKeyboardKeys(bool (&down)[256], std::vector<int>& held) {
+    memset(down, 0, sizeof(bool) * 256);
+    held.clear();
+    for (int vk = 8; vk < 256; vk++) {
+        if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) continue;
+        if (GetAsyncKeyState(vk) & 0x8000) {
+            down[vk] = true;
+            held.push_back(vk);
+        }
+    }
+}
+
 // First press of a direction: act at once and arm the repeat.
 void DirectionDown(int i) {
     dirRepeat[i] = {true, NowMs() + kRepeatDelayMs};
@@ -3502,6 +3540,7 @@ void DirectionDown(int i) {
 
 void PollPads() {
     static WORD prev = 0;
+    static bool prevKeyDown[256] = {};
     static ULONGLONG lastScan = 0;
     static bool present[4] = {true, true, true, true};
 
@@ -3539,10 +3578,77 @@ void PollPads() {
     WORD pressed = buttons & ~prev;
     prev = buttons;
 
-    // While a game has the screen, the pad belongs to the game; only the
-    // Guide button is ours.
+    bool keyDown[256] = {};
+    std::vector<int> heldKeys;
+    if (homeShortcutCapture == HomeShortcutCapture::Keyboard) {
+        ReadHeldKeyboardKeys(keyDown, heldKeys);
+    } else {
+        for (int vk : cfg.homeKeyboardKeys)
+            if (vk >= 8 && vk <= 255) keyDown[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+    bool keyboardChordHeld = !cfg.homeKeyboardKeys.empty();
+    bool keyboardChordPressed = false;
+    for (int vk : cfg.homeKeyboardKeys) {
+        if (vk < 8 || vk > 255) {
+            keyboardChordHeld = false;
+            continue;
+        }
+        keyboardChordHeld = keyboardChordHeld && keyDown[vk];
+        keyboardChordPressed = keyboardChordPressed || (keyDown[vk] && !prevKeyDown[vk]);
+    }
+    memcpy(prevKeyDown, keyDown, sizeof(prevKeyDown));
+
+    if (homeShortcutCapture != HomeShortcutCapture::None) {
+        constexpr ULONGLONG kCaptureTimeoutMs = 15000, kReleaseWaitMs = 300;
+        if (tick - homeShortcutCaptureStarted >= kCaptureTimeoutMs) {
+            homeShortcutCapture = HomeShortcutCapture::None;
+            ui::OnHomeShortcutCaptureFinished(false);
+            return;
+        }
+        const bool keyboard = homeShortcutCapture == HomeShortcutCapture::Keyboard;
+        const WORD padNow = static_cast<WORD>(buttons & 0xF7FF);
+        const bool hasInput = keyboard ? !heldKeys.empty() : padNow != 0;
+        if (!homeShortcutCaptureArmed) {
+            if (!hasInput) homeShortcutCaptureArmed = true;
+            return;
+        }
+        if (hasInput) {
+            homeShortcutCaptureSawInput = true;
+            homeShortcutLastInput = tick;
+            if (keyboard) {
+                for (int vk : heldKeys)
+                    if (std::find(homeShortcutKeysSeen.begin(), homeShortcutKeysSeen.end(), vk) == homeShortcutKeysSeen.end())
+                        homeShortcutKeysSeen.push_back(vk);
+            } else {
+                homeShortcutButtonsSeen |= padNow;
+            }
+            return;
+        }
+        if (homeShortcutCaptureSawInput && tick - homeShortcutLastInput >= kReleaseWaitMs) {
+            if (keyboard) {
+                std::sort(homeShortcutKeysSeen.begin(), homeShortcutKeysSeen.end());
+                cfg.homeKeyboardKeys = homeShortcutKeysSeen;
+            } else {
+                cfg.homePadButtons = homeShortcutButtonsSeen;
+            }
+            SaveConfig();
+            homeShortcutCapture = HomeShortcutCapture::None;
+            ui::OnHomeShortcutCaptureFinished(true);
+        }
+        return;
+    }
+
+    // While a game has the screen, the pad belongs to the game; the Guide
+    // button and configured shortcuts return to the menu.
     if (!windowVisible) {
-        GameHomeStep((pressed & kGuide) != 0, (buttons & kGuide) != 0, NowMs(), false);
+        const bool guidePressed = (pressed & kGuide) != 0;
+        GameHomeStep(guidePressed, (buttons & kGuide) != 0, NowMs(), false);
+        const bool padChordPressed = cfg.homePadButtons && (buttons & cfg.homePadButtons) == cfg.homePadButtons &&
+                                     (pressed & cfg.homePadButtons);
+        const bool keyboardShortcutPressed =
+            keyboardChordHeld && keyboardChordPressed &&
+            std::find(cfg.homeKeyboardKeys.begin(), cfg.homeKeyboardKeys.end(), VK_HOME) == cfg.homeKeyboardKeys.end();
+        if (!guidePressed && (padChordPressed || keyboardShortcutPressed)) GameHomeShort();
         GameHomeStep(false, (GetAsyncKeyState(VK_HOME) & 0x8000) != 0, NowMs(), true);
         return;
     }
@@ -3602,6 +3708,7 @@ bool ownPointer = false;   // the menu draws its own pointer: the system's is hi
 bool swallowChar = false; // the next character message belongs to the key that opened the text box
 
 void OnKey(WPARAM vk, bool autoRepeat) {
+    if (homeShortcutCapture != HomeShortcutCapture::None) return;
     if (ui::WantsText()) {
         // Text entry gets its characters through WM_CHAR.
         return;
@@ -3822,6 +3929,10 @@ std::wstring PickWithDialog(bool folder, bool image = false, bool keys = false) 
 
 } // namespace
 
+void BeginHomeShortcutCapture(bool keyboard) {
+    BeginHomeShortcutCaptureInternal(keyboard);
+}
+
 // ---- services for the UI --------------------------------------------------
 
 void PlaySfx(Sfx s) {
@@ -3900,6 +4011,7 @@ static void FollowGame(HANDLE proc, DWORD pid, const Game* game, const EmuDef* d
     noSignalFrom = 0;
     gameMainHwnd = nullptr;
     gamePc = game->pc;
+    gameNativeWindow = game->pc && game->nativeWindow && game->aumid.empty();
     pcCloseAt = pcSince = 0;
     pcSeen = nullptr;
     gameGoneSince = 0;
@@ -4129,8 +4241,12 @@ void ResumeGame() {
     Log(L"resume");
     windowVisible = false;
     bool take = OursHasFocus();
-    ShowGameWindow(g);
-    if (take) SetForegroundWindow(g);
+    if (gameNativeWindow) {
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(hwnd, SW_HIDE);
+    }
+    ShowGameWindow(g, take);
+    if (take && !gameNativeWindow) SetForegroundWindow(g);
 }
 
 bool ViewerOn() {

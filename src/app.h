@@ -108,6 +108,7 @@ struct PcGame {
     // How it starts when it is an Epic Games Launcher game: "epic" through the
     // launcher, "direct" its program itself; empty: as its manifest says it needs.
     std::string launcher;
+    bool nativeWindow = false; // leave this program's window visible to Windows and Game Bar
 };
 
 // A group of software (issue #23), as the console has them since 14.0: a name
@@ -143,6 +144,10 @@ struct Config {
     // front: "PrintScreen", "F9", "Ctrl+F9", "Pause", "Insert", "ScrollLock",
     // a letter or a digit, with any of Ctrl+ Alt+ Shift+ before it. Empty: none.
     std::string captureKey = "PrintScreen";
+    std::string steamGridDbApiKey; // optional local key; never sent to any host but SteamGridDB
+    int steamGridDbResolution = 1024;
+    std::vector<int> homeKeyboardKeys;
+    uint32_t homePadButtons = 0;
     // Console options that have no equivalent on a PC but are remembered as the
     // console would ("sound.mute_on_unplug" -> "on"), and emulator settings
     // chosen while a game was open, waiting to be written ("ryu.<key>").
@@ -188,6 +193,7 @@ inline bool IsLoose(int packed) { return packed >= kLooseExefs && packed <= kLoo
 struct Game {
     std::string id; // title ID, "file:<path>" when it could not be read, or a PcGame's id
     bool pc = false; // a program of this system: started directly, no emulator (`file` is the program)
+    bool nativeWindow = false; // keep the PC game's window native for Windows and Game Bar
     std::wstring args; // pc: see PcGame
     std::wstring aumid; // pc: a Store app's (see PcGame); `file` is then "shell:AppsFolder\<aumid>"
     std::string titleId;
@@ -239,7 +245,11 @@ bool UsingOwnFirmware();
 // Removing one forgets it and its picture; the program is never touched.
 std::string PcGameId(const std::wstring& exe);
 std::string AddPcGame(const std::wstring& exe, const std::wstring& name);
+#ifdef _WIN32
+void BeginHomeShortcutCapture(bool keyboard);
+#endif
 std::wstring PcIconFile(const std::string& id);
+std::wstring PcSteamGridFile(const std::string& id, const std::string& token);
 void RenamePcGame(const std::string& id, const std::wstring& name);
 // The words put after the program's quoted path when it starts, as typed.
 void SetPcGameArgs(const std::string& id, const std::wstring& args);
@@ -640,7 +650,7 @@ void OpenQuickOverGame(const std::wstring& still);
 bool QuickOverGameOn();
 // Tests (--shotseq QUICK): the panel as a HOME hold on HOME brings it.
 void DebugQuick();
-
+void OnHomeShortcutCaptureFinished(bool saved);
 // The running game has started to draw: the loading mark fades out (12 frames)
 // before the game's window is shown.
 void OnGameReady();
