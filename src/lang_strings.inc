@@ -32,6 +32,7 @@ O("No se encontraron juegos con ese nombre en SteamGridDB.", "No games with that
 O("Elige el juego de SteamGridDB", "Choose the SteamGridDB game", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Pilih game SteamGridDB")
 O("Elige una carátula", "Choose a cover", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Pilih cover")
 O("Carátula de SteamGridDB %1 (%2×%3)", "SteamGridDB cover %1 (%2×%3)", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Cover SteamGridDB %1 (%2×%3)")
+O("Página %1 / %2", "Page %1 / %2", "", "Page %1 / %2", "", "Seite %1 / %2", "Pagina %1 / %2", "Página %1 / %2", "ページ %1 / %2", "페이지 %1 / %2", "第 %1 / %2 页", "第 %1 / %2 頁", "Pagina %1 / %2", "Página %1 / %2", "Página %1 / %2", "Страница %1 / %2", "Halaman %1 / %2")
 O("No se encontró ninguna carátula cuadrada de 512 × 512 o 1024 × 1024 para este juego.", "No square 512 × 512 or 1024 × 1024 cover was found for this game.", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Tidak ditemukan cover persegi 512 × 512 atau 1024 × 1024 untuk game ini.")
 O("No se pudieron obtener las carátulas de SteamGridDB.", "Could not retrieve SteamGridDB covers.", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Tidak dapat mengambil cover SteamGridDB.")
 O("Descargando la carátula…", "Downloading the cover…", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Mengunduh cover…")

@@ -2818,6 +2818,10 @@ void Pick(const std::wstring& title, std::vector<std::wstring> items, int cur, s
 void PickWithImages(const std::wstring& title, std::vector<std::wstring> items,
                     std::vector<std::vector<uint8_t>> images,
                     std::function<void(int)> done);
+struct PickerPreviewPage;
+void PickPagedWithImages(const std::wstring& title, std::vector<std::wstring> items, int pageSize,
+                         std::function<std::shared_ptr<PickerPreviewPage>(int)> loadPage,
+                         std::function<void(int)> done);
 bool PickerShown();
 void PickerButton(Btn b);
 void SetPickerMarks(std::vector<char> marks, int sel);
@@ -5834,12 +5838,22 @@ void EmuNetSet(bool on) {
 // -- choosing one of several values --
 // No capture shows the console's own list of choices, so this is a box in the
 // style of its dialogs: one option to a row and a tick on the current one.
+struct PickerPreviewPage {
+    std::atomic<bool> ready{false};
+    std::atomic<bool> cancelled{false};
+    int page = 0;
+    std::vector<std::vector<uint8_t>> images;
+};
+
 struct Picker {
     bool open = false;
     std::wstring title;
     std::vector<std::wstring> items;
     std::vector<gfx::Img> previews;
     int cur = -1, sel = 0, first = 0;
+    int pageSize = 0, page = 0;
+    std::function<std::shared_ptr<PickerPreviewPage>(int)> loadPage;
+    std::shared_ptr<PickerPreviewPage> pendingPage;
     std::function<void(int)> done;
     double at = 0;
     int labelScrollSel = -1;
@@ -5856,6 +5870,11 @@ void Pick(const std::wstring& title, std::vector<std::wstring> items, int cur, s
     picker.title = title;
     picker.items = std::move(items);
     picker.cur = cur;
+    picker.pageSize = 0;
+    picker.page = 0;
+    picker.loadPage = nullptr;
+    if (picker.pendingPage) picker.pendingPage->cancelled.store(true);
+    picker.pendingPage.reset();
     picker.marks.clear();
     picker.sel = (std::max)(0, cur);
     picker.first = 0;
@@ -5877,6 +5896,32 @@ void PickWithImages(const std::wstring& title, std::vector<std::wstring> items,
     }
 }
 
+void PickerLoadPage(int page) {
+    if (picker.pendingPage) picker.pendingPage->cancelled.store(true);
+    picker.pendingPage.reset();
+    picker.page = page;
+    const int first = page * picker.pageSize;
+    const int end = (std::min)(first + picker.pageSize, static_cast<int>(picker.items.size()));
+    picker.first = first;
+    picker.sel = first;
+    picker.labelScrollSel = picker.sel;
+    picker.labelScrollAt = now;
+    if (picker.previews.size() != picker.items.size()) picker.previews.resize(picker.items.size());
+    for (int i = first; i < end; ++i) picker.previews[i] = gfx::Img{};
+    if (picker.loadPage) picker.pendingPage = picker.loadPage(page);
+    Touch();
+}
+
+void PickPagedWithImages(const std::wstring& title, std::vector<std::wstring> items, int pageSize,
+                         std::function<std::shared_ptr<PickerPreviewPage>(int)> loadPage,
+                         std::function<void(int)> done) {
+    Pick(title, std::move(items), -1, std::move(done));
+    picker.pageSize = (std::max)(1, pageSize);
+    picker.loadPage = std::move(loadPage);
+    picker.previews.resize(picker.items.size());
+    PickerLoadPage(0);
+}
+
 bool PickerOpen() {
     return picker.open;
 }
@@ -5889,6 +5934,9 @@ void SetPickerMarks(std::vector<char> marks, int sel) {
 
 void PickerChoose(int i) {
     picker.open = false;
+    if (picker.pendingPage) picker.pendingPage->cancelled.store(true);
+    picker.pendingPage.reset();
+    picker.loadPage = nullptr;
     auto done = std::move(picker.done);
     picker.done = nullptr;
     picker.previews.clear();
@@ -5901,12 +5949,33 @@ constexpr int kPickRows = 7;
 void DrawPicker() {
     Theme T = Th();
     const int n = static_cast<int>(picker.items.size());
-    const int vis = (std::min)(n, kPickRows);
+    const int listStart = picker.pageSize > 0 ? picker.page * picker.pageSize : 0;
+    const int listCount = picker.pageSize > 0 ? (std::min)(picker.pageSize, n - listStart) : n;
+    const int vis = (std::min)(listCount, kPickRows);
+    const float pageFooterH = picker.pageSize > 0 ? 34.0f : 0.0f;
+    if (picker.pendingPage) {
+        if (picker.pendingPage->ready.load()) {
+            if (picker.pendingPage->page == picker.page) {
+                for (size_t i = 0; i < picker.pendingPage->images.size(); ++i) {
+                    const size_t at = static_cast<size_t>(picker.page * picker.pageSize) + i;
+                    if (at >= picker.previews.size()) break;
+                    picker.previews[at].mem = std::move(picker.pendingPage->images[i]);
+                    picker.previews[at].maxSize = 96;
+                }
+            }
+            picker.pendingPage.reset();
+            Touch();
+        } else {
+            Touch();
+        }
+    }
     float a = (std::min)(1.0f, (static_cast<float>(now - picker.at) + kFrame) / 0.1f);
     if (a < 1) Touch();
     FullRect(0, H, rgb(0x000000, 0.6f * a));
     const float rowH = 60, titleH = picker.title.empty() ? 0.0f : 62.0f;
-    const float bw = 560, bh = titleH + vis * rowH + 16, bx = (W - bw) / 2, by = (H - bh) / 2;
+    const float bw = 560, bh = titleH + vis * rowH + 16 + pageFooterH, bx = (W - bw) / 2, by = (H - bh) / 2;
+    if (picker.first < listStart) picker.first = listStart;
+    if (picker.first >= listStart + listCount) picker.first = listStart + listCount - 1;
     if (picker.sel < picker.first) picker.first = picker.sel;
     if (picker.sel >= picker.first + vis) picker.first = picker.sel - vis + 1;
     if (picker.labelScrollSel != picker.sel) {
@@ -5923,10 +5992,10 @@ void DrawPicker() {
     // the focus stays on a row in view.
     Scroller pick;
     pick.key = &picker.first;
-    pick.hi = static_cast<float>(n - vis) * rowH;
-    pick.get = [rowH] { return static_cast<float>(picker.first) * rowH; };
-    pick.set = [rowH, n, vis](float v) {
-        picker.first = (std::max)(0, (std::min)(n - vis, static_cast<int>(lroundf(v / rowH))));
+    pick.hi = static_cast<float>(listCount - vis) * rowH;
+    pick.get = [rowH, listStart] { return static_cast<float>(picker.first - listStart) * rowH; };
+    pick.set = [rowH, listStart, listCount, vis](float v) {
+        picker.first = listStart + (std::max)(0, (std::min)(listCount - vis, static_cast<int>(lroundf(v / rowH))));
         picker.sel = (std::max)(picker.first, (std::min)(picker.first + vis - 1, picker.sel));
     };
     const int pickDrag = a >= 1 ? AddScroll(bx, by + titleH + 8, bw, vis * rowH, std::move(pick)) : -1;
@@ -5982,13 +6051,45 @@ void DrawPicker() {
             PickerChoose(i);
         });
     }
-    if (n > vis) {
-        float track = vis * rowH - 12, len = track * vis / n;
-        RRect(bx + bw - 9, by + titleH + 14 + (track - len) * picker.first / static_cast<float>(n - vis), 3, len, 1.5f,
+    if (listCount > vis) {
+        float track = vis * rowH - 12, len = track * vis / listCount;
+        RRect(bx + bw - 9, by + titleH + 14 + (track - len) * (picker.first - listStart) / static_cast<float>(listCount - vis), 3, len, 1.5f,
               T.sub);
-        AddScrollBar(pickDrag, bx + bw - 9, by + titleH + 14, track, len, static_cast<float>(n - vis) * rowH);
+        AddScrollBar(pickDrag, bx + bw - 9, by + titleH + 14, track, len, static_cast<float>(listCount - vis) * rowH);
+    }
+    if (picker.pageSize > 0) {
+        const int pageCount = (n + picker.pageSize - 1) / picker.pageSize;
+        const float footerY = by + titleH + 8 + vis * rowH;
+        Line(bx + 24, footerY + 0.5f, bx + bw - 24, footerY + 0.5f, T.sep, 1);
+        Text(L"< L", bx + 24, footerY + 3, 70, 28, 17.0f, picker.page > 0 ? T.text : T.sub, Center);
+        std::wstring pageLabel = LangText(L"Página %1 / %2");
+        const auto replace = [&pageLabel](const wchar_t* marker, const std::wstring& value) {
+            const size_t at = pageLabel.find(marker);
+            if (at != std::wstring::npos) pageLabel.replace(at, wcslen(marker), value);
+        };
+        replace(L"%1", std::to_wstring(picker.page + 1));
+        replace(L"%2", std::to_wstring(pageCount));
+        Text(pageLabel, bx + 96, footerY + 3, bw - 192, 28, 17.0f, T.sub, Center);
+        Text(L"R >", bx + bw - 94, footerY + 3, 70, 28, 17.0f, picker.page + 1 < pageCount ? T.text : T.sub, Center);
+        if (picker.page > 0)
+            AddHit(bx + 16, footerY, 90, pageFooterH, [] { PickerButton(Btn::L); });
+        if (picker.page + 1 < pageCount)
+            AddHit(bx + bw - 106, footerY, 90, pageFooterH, [] { PickerButton(Btn::R); });
     }
     if (a < 1) PopLayer();
+}
+
+void PickerChangePage(int delta) {
+    const int pageCount = picker.pageSize > 0
+                              ? (static_cast<int>(picker.items.size()) + picker.pageSize - 1) / picker.pageSize
+                              : 1;
+    const int page = picker.page + delta;
+    if (page < 0 || page >= pageCount) {
+        PlaySfx(Sfx::Bump);
+        return;
+    }
+    PlaySfx(Sfx::Move);
+    PickerLoadPage(page);
 }
 
 void PickerButton(Btn b) {
@@ -5997,7 +6098,9 @@ void PickerButton(Btn b) {
     case Btn::Up:
     case Btn::Down: {
         int to = picker.sel + (b == Btn::Up ? -1 : 1);
-        if (to < 0 || to >= n) {
+        const int start = picker.pageSize > 0 ? picker.page * picker.pageSize : 0;
+        const int end = picker.pageSize > 0 ? (std::min)(start + picker.pageSize, n) : n;
+        if (to < start || to >= end) {
             PlaySfx(Sfx::Bump);
             if (S2()) BumpCursor(0, b == Btn::Up ? -1.0f : 1.0f);
         } else {
@@ -6010,9 +6113,16 @@ void PickerButton(Btn b) {
         PlaySfx(Sfx::Ok);
         PickerChoose(picker.sel);
         break;
+    case Btn::L:
+    case Btn::R:
+        if (picker.pageSize > 0) PickerChangePage(b == Btn::L ? -1 : 1);
+        break;
     case Btn::B:
         PlaySfx(Sfx::Back);
         picker.open = false;
+        if (picker.pendingPage) picker.pendingPage->cancelled.store(true);
+        picker.pendingPage.reset();
+        picker.loadPage = nullptr;
         picker.previews.clear();
         picker.done = nullptr;
         break;
@@ -14296,13 +14406,12 @@ void PcGridSelect(const std::string& id, const std::string& sgdbId) {
     struct Result {
         std::string error;
         std::vector<art::SteamGridImage> images;
-        std::vector<std::vector<uint8_t>> previews;
     };
     auto result = std::make_shared<Result>();
     const std::string key = cfg.steamGridDbApiKey;
     const std::string previewBatch = PcGridToken();
     ScRun(L"Buscando carátulas en SteamGridDB…",
-          [result, sgdbId, key, previewBatch] {
+          [result, sgdbId, key] {
               std::string firstError;
               for (int resolution : {1024, 512}) {
                   std::vector<art::SteamGridImage> images;
@@ -14320,23 +14429,8 @@ void PcGridSelect(const std::string& id, const std::string& sgdbId) {
               if (result->images.empty()) {
                   return;
               }
-              result->previews.resize(result->images.size());
-              const std::wstring icons = DataDir() + L"\\icons";
-              const std::wstring scratch = icons + L"\\fetch";
-              if (!pchost::MakeDir(icons) || !pchost::MakeDir(scratch)) return;
-              for (size_t i = 0; i < result->images.size(); ++i) {
-                  if (result->images[i].thumb.empty()) continue;
-                  const std::wstring file = scratch + L"\\sgdb_thumb_" + Widen(previewBatch) + L"_" +
-                                            std::to_wstring(i) + L".img";
-                  if (art::Fetch(result->images[i].thumb, file).empty()) {
-                      std::string bytes;
-                      if (pchost::ReadText(file, bytes) && !bytes.empty() && bytes.size() <= (4u << 20))
-                          result->previews[i].assign(bytes.begin(), bytes.end());
-                  }
-                  DeleteFileW(file.c_str());
-              }
           },
-          [result, id, sgdbId] {
+          [result, id, sgdbId, previewBatch] {
               if (!result->error.empty()) {
                   Info(result->error == "NOT_FOUND" ? L"SteamGridDB rechazó la clave API. Comprueba que sea válida."
                                                      : L"No se pudieron obtener las carátulas de SteamGridDB.");
@@ -14360,8 +14454,35 @@ void PcGridSelect(const std::string& id, const std::string& sgdbId) {
                   if (!image.id.empty()) label += L" (#" + Widen(image.id) + L")";
                   choices.push_back(std::move(label));
               }
-              PickWithImages(L"Elige una carátula", choices, std::move(result->previews),
-                             [result, id, sgdbId](int choice) {
+              auto loadPage = [result, previewBatch](int page) {
+                  auto loaded = std::make_shared<PickerPreviewPage>();
+                  loaded->page = page;
+                  const size_t start = static_cast<size_t>(page) * 10;
+                  const size_t count = (std::min)(static_cast<size_t>(10), result->images.size() - start);
+                  loaded->images.resize(count);
+                  const std::wstring icons = DataDir() + L"\\icons";
+                  const std::wstring scratch = icons + L"\\fetch";
+                  std::thread([loaded, result, previewBatch, start, count, page, icons, scratch] {
+                      if (pchost::MakeDir(icons) && pchost::MakeDir(scratch)) {
+                          for (size_t i = 0; i < count && !loaded->cancelled.load(); ++i) {
+                              const art::SteamGridImage& image = result->images[start + i];
+                              if (image.thumb.empty()) continue;
+                              const std::wstring file = scratch + L"\\sgdb_thumb_" + Widen(previewBatch) + L"_" +
+                                                        std::to_wstring(page) + L"_" + std::to_wstring(i) + L".img";
+                              if (art::Fetch(image.thumb, file).empty()) {
+                                  std::string bytes;
+                                  if (pchost::ReadText(file, bytes) && !bytes.empty() && bytes.size() <= (4u << 20))
+                                      loaded->images[i].assign(bytes.begin(), bytes.end());
+                              }
+                              DeleteFileW(file.c_str());
+                          }
+                      }
+                      loaded->ready.store(true);
+                  }).detach();
+                  return loaded;
+              };
+              PickPagedWithImages(L"Elige una carátula", choices, 10, std::move(loadPage),
+                                  [result, id, sgdbId](int choice) {
                   if (choice < 0 || choice >= static_cast<int>(result->images.size())) return;
                   const std::wstring scratchDir = DataDir() + L"\\icons\\fetch";
                   const std::wstring downloaded =
