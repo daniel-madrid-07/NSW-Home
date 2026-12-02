@@ -145,7 +145,6 @@ struct Config {
     // a letter or a digit, with any of Ctrl+ Alt+ Shift+ before it. Empty: none.
     std::string captureKey = "PrintScreen";
     std::string steamGridDbApiKey; // optional local key; never sent to any host but SteamGridDB
-    int steamGridDbResolution = 1024;
     std::vector<int> homeKeyboardKeys;
     uint32_t homePadButtons = 0;
     // Console options that have no equivalent on a PC but are remembered as the

@@ -14300,12 +14300,26 @@ void PcGridSelect(const std::string& id, const std::string& sgdbId) {
     };
     auto result = std::make_shared<Result>();
     const std::string key = cfg.steamGridDbApiKey;
-    const int resolution = cfg.steamGridDbResolution;
     const std::string previewBatch = PcGridToken();
     ScRun(L"Buscando carátulas en SteamGridDB…",
-          [result, sgdbId, key, resolution, previewBatch] {
-              result->error = art::SteamGridImages(sgdbId, key, resolution, result->images);
-              if (!result->error.empty()) return;
+          [result, sgdbId, key, previewBatch] {
+              std::string firstError;
+              for (int resolution : {1024, 512}) {
+                  std::vector<art::SteamGridImage> images;
+                  const std::string error = art::SteamGridImages(sgdbId, key, resolution, images);
+                  if (!error.empty()) {
+                      if (firstError.empty()) firstError = error;
+                      continue;
+                  }
+                  for (art::SteamGridImage& image : images) result->images.push_back(std::move(image));
+              }
+              if (!firstError.empty()) {
+                  result->error = firstError;
+                  return;
+              }
+              if (result->images.empty()) {
+                  return;
+              }
               result->previews.resize(result->images.size());
               const std::wstring icons = DataDir() + L"\\icons";
               const std::wstring scratch = icons + L"\\fetch";
@@ -14322,19 +14336,14 @@ void PcGridSelect(const std::string& id, const std::string& sgdbId) {
                   DeleteFileW(file.c_str());
               }
           },
-          [result, id, sgdbId, resolution] {
+          [result, id, sgdbId] {
               if (!result->error.empty()) {
                   Info(result->error == "NOT_FOUND" ? L"SteamGridDB rechazó la clave API. Comprueba que sea válida."
                                                      : L"No se pudieron obtener las carátulas de SteamGridDB.");
                   return;
               }
               if (result->images.empty()) {
-                  std::wstring message = LangText(
-                      L"No se encontraron carátulas cuadradas de SteamGridDB con la resolución seleccionada (%1).");
-                  const std::wstring size = std::to_wstring(resolution) + L" × " + std::to_wstring(resolution);
-                  const size_t marker = message.find(L"%1");
-                  if (marker != std::wstring::npos) message.replace(marker, 2, size);
-                  Info(message);
+                  Info(LangText(L"No se encontraron carátulas cuadradas de SteamGridDB (512×512 o 1024×1024)."));
                   return;
               }
               std::vector<std::wstring> choices;
@@ -14930,18 +14939,6 @@ std::vector<Row> NSWHomeRows() {
             SaveConfig();
         });
     }));
-    rows.push_back(ValRow(L"Resolución de cover SteamGridDB",
-                          std::to_wstring(cfg.steamGridDbResolution) + L"×" +
-                              std::to_wstring(cfg.steamGridDbResolution),
-                          [] {
-                              const int selected = cfg.steamGridDbResolution == 512 ? 0 : 1;
-                              Pick(L"Resolución de cover SteamGridDB", {L"512×512", L"1024×1024"}, selected,
-                                   [](int choice) {
-                                       if (choice < 0 || choice > 1) return;
-                                       cfg.steamGridDbResolution = choice == 0 ? 512 : 1024;
-                                       SaveConfig();
-                                   });
-                          }));
 #ifdef _WIN32
     {
         auto keyboardValue = [] {

@@ -2870,7 +2870,6 @@ void LoadConfig() {
     cfg.friendsAsked = j.boolean("friendsAsked", false);
     if (const Json* k = j.get("captureKey")) cfg.captureKey = k->str;
     cfg.steamGridDbApiKey = j.s("steamGridDbApiKey");
-    cfg.steamGridDbResolution = j.number("steamGridDbResolution", 1024) == 512 ? 512 : 1024;
     cfg.homeKeyboardKeys.clear();
     if (const Json* a = j.get("homeKeyboardKeys"))
         for (const Json& key : a->arr)
@@ -3052,7 +3051,6 @@ void SaveConfig() {
     o += "  \"monitor\": " + std::to_string(cfg.monitor) + ",\n";
     o += "  \"captureKey\": " + Quote(cfg.captureKey) + ",\n";
     o += "  \"steamGridDbApiKey\": " + Quote(cfg.steamGridDbApiKey) + ",\n";
-    o += "  \"steamGridDbResolution\": " + std::to_string(cfg.steamGridDbResolution) + ",\n";
     o += "  \"homeKeyboardKeys\": [";
     for (size_t i = 0; i < cfg.homeKeyboardKeys.size(); i++)
         o += std::string(i ? ", " : "") + std::to_string(cfg.homeKeyboardKeys[i]);
