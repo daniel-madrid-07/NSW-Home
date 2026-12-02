@@ -14437,7 +14437,7 @@ void PcGridSelect(const std::string& id, const std::string& sgdbId) {
                   return;
               }
               if (result->images.empty()) {
-                  Info(LangText(L"No se encontraron carátulas cuadradas de SteamGridDB (512×512 o 1024×1024)."));
+                  Info(LangText(L"No se encontró ninguna carátula cuadrada de 512 × 512 o 1024 × 1024 para este juego."));
                   return;
               }
               std::vector<std::wstring> choices;
