@@ -10674,6 +10674,7 @@ void PcExport() {
             const std::wstring src = DataDir();
             bool ok = pchost::MakeDir(dst) && pchost::Copy(src + L"\\config.json", dst + L"\\config.json") &&
                       pchost::CopyTree(src + L"\\avatars", dst + L"\\avatars");
+            if (ok && pchost::Exists(src + L"\\icons")) ok = pchost::CopyTree(src + L"\\icons", dst + L"\\icons");
             if (ok && pchost::Exists(src + L"\\pack")) ok = pchost::CopyTree(src + L"\\pack", dst + L"\\pack");
             Info(ok ? L"Los datos de NSW-Home se han exportado." : L"No se han podido guardar los datos en esa carpeta.");
         });
@@ -10700,6 +10701,7 @@ void PcImport() {
             PcDropPictures();
             bool ok = pchost::Copy(src + L"\\config.json", dst + L"\\config.json");
             if (ok && pchost::Exists(src + L"\\avatars")) ok = pchost::CopyTree(src + L"\\avatars", dst + L"\\avatars");
+            if (ok && pchost::Exists(src + L"\\icons")) ok = pchost::CopyTree(src + L"\\icons", dst + L"\\icons");
             // The icon pack's pictures are on screen and cannot be replaced
             // while they are: only the ones missing here are brought over.
             if (ok && pchost::Exists(src + L"\\pack") && pchost::MakeDir(dst + L"\\pack"))
@@ -10714,7 +10716,7 @@ void PcImport() {
 
 std::vector<Row> PcTransferRows() {
     std::vector<Row> rows;
-    rows.push_back(PcText(L"Los datos de NSW-Home (su configuración, las imágenes de los usuarios y el historial de juego) "
+    rows.push_back(PcText(L"Los datos de NSW-Home (su configuración, las imágenes de usuarios y juegos y el historial de juego) "
                           L"se pueden guardar en una carpeta y recuperar después, en este equipo o en otro."));
     rows.push_back(PcText(L"No se incluyen los datos de los emuladores, las partidas guardadas, los juegos ni las claves."));
     rows.push_back(GapRow());
