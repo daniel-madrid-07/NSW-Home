@@ -2651,9 +2651,14 @@ void OnDialogRead(DialogText* raw) {
     emuDlg.reading = false;
     if (!gameProc || d->wnd != emuDlg.wnd || !IsWindowVisible(d->wnd)) return;
     if (d->applet && OnEmulatorApplet(*d)) return; // a software keyboard, a controller applet
-    if (IsEmulatorTopLevel(d->wnd) && d->buttons.empty()) {
+    if (d->buttons.empty() && (IsEmulatorTopLevel(d->wnd) || d->text.empty())) {
         // A second window of the emulator's without a single button is not a
         // question to the player (a splash, an overlay): left alone, unseen.
+        // Nor is an owned window with neither words nor buttons: Lichii (and
+        // other Avalonia builds) put up such a popup at every launch (#32);
+        // a real error box (missing keys, firmware) always has its text or
+        // an OK to press.
+        Log(L"emulator window with %s left alone", d->text.empty() ? L"no text and no buttons" : L"no buttons");
         emuDlg.since = GetTickCount64() + 60000;
         return;
     }

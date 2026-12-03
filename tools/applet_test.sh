@@ -11,7 +11,7 @@ export NSWHOME_DATA="$(cygpath -w "$PWD/data")"
 out="$PWD/shots/applet_test"
 mkdir -p "$out"
 modes=("$@")
-[ ${#modes[@]} -eq 0 ] && modes=(ryu-kb ryu-kb-off ryu-kb-cancel yuzu-kb yuzu-kb-cancel yuzu-inline ryu-pad yuzu-pad ryu-pause ryu-pause-active yuzu-pause)
+[ ${#modes[@]} -eq 0 ] && modes=(ryu-kb ryu-kb-off ryu-kb-cancel yuzu-kb yuzu-kb-cancel yuzu-inline ryu-pad yuzu-pad ryu-pause ryu-pause-active yuzu-pause ryu-blank ryu-error)
 for m in "${modes[@]}"; do
     case $m in
         yuzu-inline) text="Zelda 64 ñ" ;;

@@ -348,6 +348,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             yBack = Make(d, L"BUTTON", L"Borrar", BS_PUSHBUTTON, 220, 280, 80, 28, L"QtSoftwareKeyboardDialog.bottomOSK.button_backspace");
             yOk = Make(d, L"BUTTON", L"OK", BS_PUSHBUTTON, 310, 280, 80, 28, L"QtSoftwareKeyboardDialog.bottomOSK.button_ok");
             Make(d, L"BUTTON", L"OK", BS_PUSHBUTTON, 400, 280, 80, 28, L"QtSoftwareKeyboardDialog.bottomOSK.button_ok_num", false);
+        } else if (Is(L"ryu-blank")) {
+            // #32: Lichii's popup at every launch: no words, no buttons.
+        } else if (Is(L"ryu-error")) {
+            Make(d, L"STATIC", L"Faltan las claves de producción", 0, 10, 10, 400, 20, nullptr);
+            Make(d, L"BUTTON", L"OK", BS_PUSHBUTTON, 10, 160, 120, 30, L"CloseButton");
         } else if (Is(L"ryu-pad")) {
             Make(d, L"STATIC", L"Mandos no compatibles", 0, 10, 10, 400, 20, nullptr);
             Make(d, L"BUTTON", L"Abrir la configuración", BS_PUSHBUTTON, 10, 160, 200, 30, L"SaveButton");
