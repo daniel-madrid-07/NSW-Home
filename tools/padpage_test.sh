@@ -51,4 +51,25 @@ if [ -f "$REF" ]; then
   done
   echo "Spanish: $same of $m identical to the reference"
 fi
+# Controller batteries on HOME (status bar, left of the clock) and the low-battery
+# notice under it, with made-up pads ("fakepads:<spec>::<state>"): a wired XInput pad
+# shows nothing, a pad with a level shows its mark (the layout's first and second styles), one at 10 % the notice too.
+region() { # <a.png> <b.png> <x0> <y0> <x1> <y1>: prints "same" or "differs" (1920x1080 pixels)
+  python -c "import sys; from PIL import Image, ImageChops; a, b = (Image.open(f).convert('RGB').crop(tuple(map(int, sys.argv[3:7]))) for f in sys.argv[1:3]); print('differs' if ImageChops.difference(a, b).getbbox() else 'same')" "$(W "$1")" "$(W "$2")" $3 $4 $5 $6
+}
+for theme in 2 2l 1; do
+  for spec in "" xbox xbox:65 ds5:85 ds5:10 jc:100+pro:40; do
+    shot "$EXE" 1920x1080 "fakepads:$spec::home-$theme" "$T/shots/batt_${theme}_${spec//[:+]/_}.png"
+  done
+  b="$T/shots/batt_${theme}_"
+  x1=$([ $theme = 1 ] && echo 1530 || echo 1460) # (up to the clock, which moves on)
+  want() { # <what> <expected> <got>
+    n=$((n+1)); [ "$2" = "$3" ] || { echo "  FAIL batteries $theme: $1 ($3)"; fails=$((fails+1)); }
+  }
+  want "a wired XInput pad shows no mark" same "$(region "${b}.png" "${b}xbox.png" 1100 70 $x1 160)"
+  want "an XInput pad with a level shows its mark" differs "$(region "${b}.png" "${b}xbox_65.png" 1100 70 $x1 160)"
+  want "a pair and a Pro Controller show theirs" differs "$(region "${b}ds5_85.png" "${b}jc_100_pro_40.png" 1100 70 $x1 160)"
+  want "no notice at 85 %" same "$(region "${b}.png" "${b}ds5_85.png" 1300 150 1880 240)"
+  want "the notice at 10 %" differs "$(region "${b}ds5_85.png" "${b}ds5_10.png" 1300 150 1880 240)"
+done
 [ $fails -eq 0 ] && echo "padpage_test: all passed" || { echo "padpage_test: $fails failed"; exit 1; }

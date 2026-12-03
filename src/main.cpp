@@ -3382,6 +3382,8 @@ void OnCaptureDone(bool ok, const char* method) {
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 XInputGetStateFn xinputGet = nullptr;
 bool padConnected[4] = {};
+using XInputGetBatteryFn = DWORD(WINAPI*)(DWORD, BYTE, XINPUT_BATTERY_INFORMATION*);
+XInputGetBatteryFn xinputBattery = nullptr;
 constexpr WORD kGuide = 0x0400; // only reported by the undocumented ordinal 100
 
 void InitXInput() {
@@ -3390,6 +3392,18 @@ void InitXInput() {
     // Ordinal 100 is XInputGetStateEx, which also reports the Guide button.
     xinputGet = reinterpret_cast<XInputGetStateFn>(GetProcAddress(m, MAKEINTRESOURCEA(100)));
     if (!xinputGet) xinputGet = reinterpret_cast<XInputGetStateFn>(GetProcAddress(m, "XInputGetState"));
+    xinputBattery = reinterpret_cast<XInputGetBatteryFn>(GetProcAddress(m, "XInputGetBatteryInformation"));
+}
+
+// An XInput pad's battery as a percent for the menu: XInput only knows four
+// levels; a wired pad (or one whose kind is unknown) has none (-1).
+int XInputBatteryPercent(DWORD slot) {
+    XINPUT_BATTERY_INFORMATION b = {};
+    if (!xinputBattery || xinputBattery(slot, BATTERY_DEVTYPE_GAMEPAD, &b) != ERROR_SUCCESS) return -1;
+    if (b.BatteryType == BATTERY_TYPE_DISCONNECTED || b.BatteryType == BATTERY_TYPE_WIRED || b.BatteryType == BATTERY_TYPE_UNKNOWN)
+        return -1;
+    static const int level[4] = {5, 30, 65, 100}; // EMPTY, LOW, MEDIUM, FULL
+    return level[(std::min)(static_cast<int>(b.BatteryLevel), 3)];
 }
 
 // A held direction repeats the way the console's does. Measured on a capture
@@ -3522,7 +3536,18 @@ void PollPads() {
         pads::SetXInput(static_cast<int>(i), present[i], st.Gamepad.wButtons, st.Gamepad.sThumbLX / 32767.0f, st.Gamepad.sThumbLY / 32767.0f);
         pads::SetXInputMore(static_cast<int>(i), st.Gamepad.sThumbRX / 32767.0f, st.Gamepad.sThumbRY / 32767.0f,
                             st.Gamepad.bLeftTrigger / 255.0f, st.Gamepad.bRightTrigger / 255.0f);
-        if (!present[i]) continue;
+        // The battery changes slowly and asking is not free: on arrival, then every 10 s.
+        static ULONGLONG battAt[4] = {};
+        static bool battHad[4] = {};
+        if (!present[i]) {
+            battHad[i] = false;
+            continue;
+        }
+        if (!battHad[i] || tick - battAt[i] > 10000) {
+            battAt[i] = tick;
+            pads::SetXInputBattery(static_cast<int>(i), XInputBatteryPercent(i));
+        }
+        battHad[i] = true;
         buttons |= st.Gamepad.wButtons;
         if (abs(st.Gamepad.sThumbLX) > abs(static_cast<int>(lx * 32767))) lx = st.Gamepad.sThumbLX / 32767.0f;
         if (abs(st.Gamepad.sThumbLY) > abs(static_cast<int>(ly * 32767))) ly = st.Gamepad.sThumbLY / 32767.0f;
@@ -4366,6 +4391,12 @@ bool OpenFolder(const std::wstring& dir) {
 }
 std::vector<bool> ConnectedPads() {
     return {padConnected[0], padConnected[1], padConnected[2], padConnected[3]};
+}
+std::vector<int> PadBatteries() {
+    std::vector<int> out(4, -1);
+    for (DWORD i = 0; i < 4; i++)
+        if (padConnected[i]) out[i] = XInputBatteryPercent(i);
+    return out;
 }
 
 // For the amiibo hand-over (amiibo_emu.cpp): the emulator shown through the game viewer.

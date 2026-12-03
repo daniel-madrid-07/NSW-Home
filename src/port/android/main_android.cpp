@@ -1016,6 +1016,21 @@ bool StoreAppIcon(const StoreApp&, const std::wstring&) {
 std::vector<bool> ConnectedPads() {
     return {padConnected[0], padConnected[1], padConnected[2], padConnected[3]};
 }
+// SDL's four battery levels for the same slots; -1 wired or unknown.
+std::vector<int> PadBatteries() {
+    std::vector<int> out(4, -1);
+    for (int i = 0; i < 4; i++) {
+        if (!sdlPads[i]) continue;
+        switch (SDL_JoystickCurrentPowerLevel(SDL_GameControllerGetJoystick(sdlPads[i]))) {
+        case SDL_JOYSTICK_POWER_EMPTY: out[i] = 5; break;
+        case SDL_JOYSTICK_POWER_LOW: out[i] = 30; break;
+        case SDL_JOYSTICK_POWER_MEDIUM: out[i] = 65; break;
+        case SDL_JOYSTICK_POWER_FULL: out[i] = 100; break;
+        default: break; // wired or unknown
+        }
+    }
+    return out;
+}
 
 // ---- entry ----------------------------------------------------------------
 

@@ -621,6 +621,7 @@ struct Slot {
     float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
     uint64_t seq = 0;
     int echo = 0, own = 0; // presses that followed / did not follow one on a pad read here
+    int battery = -1;      // XInputGetBatteryInformation's level as a percent; -1 wired / unknown
 };
 
 std::mutex mu;
@@ -802,6 +803,7 @@ std::vector<Logical> Build(Take take) {
         l.st.lx = slots[i].lx, l.st.ly = slots[i].ly, l.st.rx = slots[i].rx, l.st.ry = slots[i].ry;
         l.st.lt = slots[i].lt, l.st.rt = slots[i].rt;
         l.st.right = l.st.analog = true;
+        l.st.battery = l.pad.battery = slots[i].battery;
         for (int k = 0; k < i; k++)
             if (slots[k].present && !ShadowSlot(slots[k])) l.pad.sameIndex++;
         out.push_back(l);
@@ -1047,6 +1049,13 @@ void SetXInput(int slot, bool present, uint16_t buttons, float lx, float ly) {
     if (!present) s.rx = s.ry = s.lt = s.rt = 0;
     const uint16_t lr = 0x0100 | 0x0200; // both shoulder buttons
     if (present && !ShadowSlot(s) && (s.buttons & lr) == lr && (was & lr) != lr) Chord("xinput:" + std::to_string(slot));
+}
+
+void SetXInputBattery(int slot, int percent) {
+    if (slot < 0 || slot > 3) return;
+    std::lock_guard<std::mutex> lock(mu);
+    if (faking || !slots[slot].present) return;
+    slots[slot].battery = percent;
 }
 
 void SetXInputMore(int slot, float rx, float ry, float lt, float rt) {
@@ -1459,6 +1468,7 @@ void DebugFake(const std::string& spec) {
                 if (!s.present) {
                     s.present = true;
                     s.seq = nextSeq++;
+                    s.battery = battery;
                     break;
                 }
         }

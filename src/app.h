@@ -594,6 +594,8 @@ bool StoreAppInstalled(const std::wstring& aumid);
 bool StoreAppIcon(const StoreApp& app, const std::wstring& iconPng);
 // Gamepad slots currently connected (XInput 0-3).
 std::vector<bool> ConnectedPads();
+// Their batteries in percent, -1 for a wired pad or an unknown level.
+std::vector<int> PadBatteries();
 
 // ---- ui (ui.cpp) ----------------------------------------------------------
 
