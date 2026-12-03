@@ -1886,10 +1886,27 @@ void RenamePcGame(const std::string& id, const std::wstring& name) {
     SaveConfig();
 }
 
+static std::string PcSteamGridToken(const PcGame& game);
+
 void SetPcGameArt(const std::string& id, const std::string& how) {
     for (PcGame& g : cfg.pcGames)
         if (g.id == id) g.art = how;
     SaveConfig();
+    const std::wstring keep = [&] {
+        for (const PcGame& g : cfg.pcGames)
+            if (g.id == id) return PcSteamGridFile(id, PcSteamGridToken(g));
+        return std::wstring();
+    }();
+    const size_t colon = id.find(':');
+    if (colon == std::string::npos || id.substr(0, colon) != "pc") return;
+    const std::wstring prefix = L"pc_" + Widen(id.substr(colon + 1)) + L"_sgdb_";
+    const std::wstring icons = DataDir() + L"\\icons\\";
+    for (const DirEntry& entry : ListDir(DataDir() + L"\\icons")) {
+        if (entry.dir || entry.name.compare(0, prefix.size(), prefix) != 0 || !EndsWithI(entry.name, L".png"))
+            continue;
+        const std::wstring file = icons + entry.name;
+        if (keep.empty() || _wcsicmp(file.c_str(), keep.c_str())) DeleteFileW(file.c_str());
+    }
 }
 
 void SetPcGameLauncher(const std::string& id, const std::string& launcher) {
@@ -1898,10 +1915,30 @@ void SetPcGameLauncher(const std::string& id, const std::string& launcher) {
     SaveConfig();
 }
 
+std::wstring PcSteamGridFile(const std::string& id, const std::string& token) {
+    const size_t colon = id.find(':');
+    if (colon == std::string::npos || id.substr(0, colon) != "pc" || token.size() != 16) return {};
+    for (char c : token)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return {};
+    return DataDir() + L"\\icons\\pc_" + Widen(id.substr(colon + 1)) + L"_sgdb_" + Widen(token) + L".png";
+}
+
+static std::string PcSteamGridToken(const PcGame& game) {
+    constexpr char prefix[] = "steamgriddb:";
+    if (game.art.compare(0, sizeof(prefix) - 1, prefix) != 0) return {};
+    const size_t separator = game.art.find(':', sizeof(prefix) - 1);
+    return separator == std::string::npos ? std::string() : game.art.substr(separator + 1);
+}
+
 void RemovePcGame(const std::string& id) {
-    for (size_t i = 0; i < cfg.pcGames.size(); i++)
-        if (cfg.pcGames[i].id == id) cfg.pcGames.erase(cfg.pcGames.begin() + i--);
+    std::wstring steamGridFile;
+    for (size_t i = 0; i < cfg.pcGames.size(); i++) {
+        if (cfg.pcGames[i].id != id) continue;
+        steamGridFile = PcSteamGridFile(id, PcSteamGridToken(cfg.pcGames[i]));
+        cfg.pcGames.erase(cfg.pcGames.begin() + i--);
+    }
     DeleteFileW(PcIconFile(id).c_str());
+    if (!steamGridFile.empty()) DeleteFileW(steamGridFile.c_str());
     DeleteFileW(UserIconFile(id).c_str());
     SaveConfig();
 }
@@ -1965,6 +2002,12 @@ std::wstring DumpIconFile(const Game& g) {
 std::wstring GameIconFile(const Game& g, const std::vector<Game>& all) {
     if (HasUserImage(g.id)) return UserIconFile(g.id);
     if (!g.pc) return DumpIconFile(g);
+    for (const PcGame& pc : cfg.pcGames) {
+        if (pc.id != g.id) continue;
+        const std::wstring steamGrid = PcSteamGridFile(pc.id, PcSteamGridToken(pc));
+        if (!steamGrid.empty() && Exists(steamGrid)) return steamGrid;
+        break;
+    }
     // A program with the title of a console game in the library: that game's
     // picture (the same game, as the console shows it).
     if (const Game* same = ConsoleTwin(g, all)) {
@@ -2826,6 +2869,16 @@ void LoadConfig() {
     cfg.setupDone = j.boolean("setupDone", false);
     cfg.friendsAsked = j.boolean("friendsAsked", false);
     if (const Json* k = j.get("captureKey")) cfg.captureKey = k->str;
+    cfg.steamGridDbApiKey = j.s("steamGridDbApiKey");
+    cfg.homeKeyboardKeys.clear();
+    if (const Json* a = j.get("homeKeyboardKeys"))
+        for (const Json& key : a->arr)
+            if (key.type == Json::Num && key.num >= 8 && key.num <= 255)
+                cfg.homeKeyboardKeys.push_back(static_cast<int>(key.num));
+    std::sort(cfg.homeKeyboardKeys.begin(), cfg.homeKeyboardKeys.end());
+    cfg.homeKeyboardKeys.erase(std::unique(cfg.homeKeyboardKeys.begin(), cfg.homeKeyboardKeys.end()), cfg.homeKeyboardKeys.end());
+    const double homePadButtons = j.number("homePadButtons", 0);
+    cfg.homePadButtons = homePadButtons >= 0 && homePadButtons <= 0xFFFF ? static_cast<uint32_t>(homePadButtons) : 0;
     cfg.defaultEmu = j.s("defaultEmu");
     cfg.currentUser = static_cast<int>(j.number("currentUser", 0));
     if (const Json* a = j.get("users"))
@@ -2840,7 +2893,7 @@ void LoadConfig() {
         for (const auto& g : a->arr)
             if (!g.s("id").empty() && !g.s("exe").empty())
                 cfg.pcGames.push_back({g.s("id"), Widen(g.s("exe")), Widen(g.s("name")), Widen(g.s("args")), Widen(g.s("aumid")),
-                                       g.s("art"), g.s("launcher")});
+                                       g.s("art"), g.s("launcher"), g.boolean("nativeWindow", false), g.boolean("suspend", false)});
     cfg.ownFirmware = Widen(j.s("ownFirmware"));
     cfg.ownKeys = Widen(j.s("ownKeys"));
     cfg.title = Widen(j.s("title"));
@@ -2973,7 +3026,12 @@ void LoadConfig() {
     for (const auto& e : ListDir(DataDir() + L"\\icons")) {
         if (e.dir || e.name.rfind(L"pc_", 0) != 0 || !EndsWithI(e.name, L".png")) continue;
         bool owned = false;
-        for (const auto& g : cfg.pcGames) owned = owned || !_wcsicmp(PcIconFile(g.id).c_str(), (icons + e.name).c_str());
+        for (const auto& g : cfg.pcGames) {
+            const std::wstring file = icons + e.name;
+            owned = owned || !_wcsicmp(PcIconFile(g.id).c_str(), file.c_str());
+            const std::wstring steamGrid = PcSteamGridFile(g.id, PcSteamGridToken(g));
+            owned = owned || (!steamGrid.empty() && !_wcsicmp(steamGrid.c_str(), file.c_str()));
+        }
         if (!owned) DeleteFileW((icons + e.name).c_str());
     }
     if (fresh || renamed || coded || cfg.users.size() != before) SaveConfig();
@@ -2992,6 +3050,11 @@ void SaveConfig() {
     flag("friendsAsked", cfg.friendsAsked);
     o += "  \"monitor\": " + std::to_string(cfg.monitor) + ",\n";
     o += "  \"captureKey\": " + Quote(cfg.captureKey) + ",\n";
+    o += "  \"steamGridDbApiKey\": " + Quote(cfg.steamGridDbApiKey) + ",\n";
+    o += "  \"homeKeyboardKeys\": [";
+    for (size_t i = 0; i < cfg.homeKeyboardKeys.size(); i++)
+        o += std::string(i ? ", " : "") + std::to_string(cfg.homeKeyboardKeys[i]);
+    o += "],\n  \"homePadButtons\": " + std::to_string(cfg.homePadButtons) + ",\n";
     o += "  \"emuIdent\": 1,\n";
     o += "  \"menuStyle\": " + std::to_string(cfg.menuStyle) + ",\n";
     o += "  \"defaultEmu\": " + Quote(cfg.defaultEmu) + ",\n";
@@ -3024,7 +3087,9 @@ void SaveConfig() {
              ", \"name\": " + Quote(cfg.pcGames[i].name) + ", \"args\": " + Quote(cfg.pcGames[i].args) +
              (cfg.pcGames[i].aumid.empty() ? std::string() : ", \"aumid\": " + Quote(cfg.pcGames[i].aumid)) +
              (cfg.pcGames[i].art.empty() ? std::string() : ", \"art\": " + Quote(cfg.pcGames[i].art)) +
-             (cfg.pcGames[i].launcher.empty() ? std::string() : ", \"launcher\": " + Quote(cfg.pcGames[i].launcher)) + "}";
+             (cfg.pcGames[i].launcher.empty() ? std::string() : ", \"launcher\": " + Quote(cfg.pcGames[i].launcher)) +
+             (cfg.pcGames[i].nativeWindow ? ", \"nativeWindow\": true" : "") +
+             (cfg.pcGames[i].suspend ? ", \"suspend\": true" : std::string()) + "}";
     o += "],\n";
     o += "  \"gameDirs\": [";
     for (size_t i = 0; i < cfg.gameDirs.size(); i++) o += (i ? ", " : "") + Quote(cfg.gameDirs[i]);
@@ -3974,6 +4039,8 @@ std::vector<Game> ScanLibrary() {
         Game g;
         g.id = p.id;
         g.pc = true;
+        g.nativeWindow = p.nativeWindow;
+        g.suspend = p.suspend;
         g.name = p.name;
         g.file = p.exe;
         g.args = p.args;

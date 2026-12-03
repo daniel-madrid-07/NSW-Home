@@ -6,6 +6,7 @@
 #endif
 #include "update.h"
 #include "fr_crypto.h"
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -532,7 +533,8 @@ std::wstring Wide(const std::string& ascii) {
 // checked by the system (nothing here relaxes that), no cookies and no
 // credentials are sent, and a redirect may never leave HTTPS.
 int HttpsGet(const std::wstring& host, const std::wstring& path, const wchar_t* accept, const std::string& version,
-             const std::function<bool(const char*, size_t)>& sink, const std::atomic<bool>* cancel) {
+             const std::function<bool(const char*, size_t)>& sink, const std::atomic<bool>* cancel,
+             const std::wstring& headers = {}) {
     auto stop = [&] { return cancel && cancel->load(); };
     int result = 0;
     const std::wstring agent = L"NSW-Home/" + Wide(version);
@@ -547,9 +549,12 @@ int HttpsGet(const std::wstring& host, const std::wstring& path, const wchar_t* 
     if (req && !stop()) {
         DWORD off = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
         WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off);
-        DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        DWORD policy = headers.empty() ? WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+                                        : WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy);
-        if (WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        const wchar_t* extra = headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str();
+        const DWORD extraSize = headers.empty() ? 0 : static_cast<DWORD>(-1L);
+        if (WinHttpSendRequest(req, extra, extraSize, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
             WinHttpReceiveResponse(req, nullptr)) {
             DWORD status = 0, size = sizeof status;
             if (WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
@@ -809,17 +814,24 @@ bool OpenPage(const std::string& tag) {
     return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
 }
 
-std::string GetPublic(const std::string& host, const std::string& path, std::string& body, size_t most) {
+std::string GetPublic(const std::string& host, const std::string& path, std::string& body, size_t most,
+                      const std::string& bearerToken) {
     body.clear();
     if (offscreen) return "REFUSED";
+    for (char c : bearerToken)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '.' || c == '_' || c == '-'))
+            return "REFUSED";
+    if (!bearerToken.empty() && host != "www.steamgriddb.com") return "REFUSED";
     bool tooLarge = false;
-    const int status = HttpsGet(Wide(host), Wide(path), L"image/*", "art", [&](const char* d, size_t n) {
+    const std::wstring headers = bearerToken.empty() ? std::wstring() : L"Authorization: Bearer " + Wide(bearerToken) + L"\r\n";
+    const int status = HttpsGet(Wide(host), Wide(path), L"application/json, image/*", "art", [&](const char* d, size_t n) {
         if (body.size() + n > most) return !(tooLarge = true);
         body.append(d, n);
         return true;
-    }, nullptr);
+    }, nullptr, headers);
     if (tooLarge) return "REFUSED";
-    if (status == 404 || status == 403 || status == 410) return "NOT_FOUND";
+    if (status == 401 || status == 404 || status == 403 || status == 410) return "NOT_FOUND";
     if (status != 200) return "NETWORK";
     return {};
 }
@@ -858,14 +870,22 @@ void AtStart(const std::wstring&) {}
 bool OpenPage(const std::string&) {
     return false;
 }
-std::string GetPublic(const std::string& host, const std::string& path, std::string& body, size_t most) {
+std::string GetPublic(const std::string& host, const std::string& path, std::string& body, size_t most,
+                      const std::string& bearerToken) {
     // Through curl, when it is there: the address is checked by the caller to
     // hold plain characters only, and goes between single quotes besides.
     body.clear();
     if (offscreen) return "REFUSED";
+    for (char c : bearerToken)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '.' || c == '_' || c == '-'))
+            return "REFUSED";
+    if (!bearerToken.empty() && host != "www.steamgriddb.com") return "REFUSED";
     for (char c : host + path)
         if (c == '\'' || c == '\\' || static_cast<unsigned char>(c) < 0x21) return "REFUSED";
-    const std::string cmd = "curl -sSL --proto =https --max-time 20 --max-filesize " + std::to_string(most) +
+    const std::string auth = bearerToken.empty() ? "" : " -H 'Authorization: Bearer " + bearerToken + "'";
+    const std::string redirects = bearerToken.empty() ? " -L" : "";
+    const std::string cmd = "curl -sS" + redirects + " --proto =https --max-time 20 --max-filesize " + std::to_string(most) + auth +
                             " -w '%{http_code}' -o - 'https://" + host + path + "' 2>/dev/null";
     FILE* p = popen(cmd.c_str(), "r");
     if (!p) return "UNAVAILABLE";
@@ -878,7 +898,7 @@ std::string GetPublic(const std::string& host, const std::string& path, std::str
     // The status comes last, after the file: three digits.
     std::string code = body.size() >= 3 ? body.substr(body.size() - 3) : std::string();
     if (body.size() >= 3) body.resize(body.size() - 3);
-    if (code == "404" || code == "403" || code == "410") return "NOT_FOUND";
+    if (code == "401" || code == "404" || code == "403" || code == "410") return "NOT_FOUND";
     if (body.size() > most) return "REFUSED";
     if (rc == 127 << 8) return "UNAVAILABLE";
     if (rc != 0 || code != "200") return "NETWORK";

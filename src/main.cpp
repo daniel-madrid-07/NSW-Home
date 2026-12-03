@@ -79,6 +79,9 @@ WINDOWPLACEMENT windowedPlacement = {sizeof(WINDOWPLACEMENT)};
 HANDLE gameProc = nullptr;
 HANDLE gameJob = nullptr;
 DWORD gamePid = 0;
+std::vector<HANDLE> suspendedPcProcesses;
+enum class PcSuspendNotice { None, SuspendFailed, ResumeFailed };
+PcSuspendNotice pcSuspendNotice = PcSuspendNotice::None;
 DWORD gamePidForFocus() { return gameProc ? gamePid : 0; }
 ULONGLONG gameStart = 0;
 ULONGLONG gameWindowSeen = 0; // tick when the emulator window first showed up
@@ -105,6 +108,8 @@ HWND gameHwnd = nullptr;    // the emulator's main window, once found
 // window of its own (RenderSurface): when that closes, the game is this again.
 HWND gameMainHwnd = nullptr;
 bool gamePc = false;        // what is running is a PC game, not an emulator (see "PC games" below)
+bool gameNativeWindow = false; // this PC game's window is handed to Windows unchanged
+bool pcGameSuspendEnabled = false;
 // A Microsoft Store app or game running: its package family. Its processes are the
 // game's (it has no job of ours), and a UWP app's window is the frame the shell's
 // ApplicationFrameHost draws around it (see GameWindowPid).
@@ -715,16 +720,135 @@ void ViewerShowMenu(bool userAsked);
 void ViewerOnShow(HWND h);
 void ViewerGameEnded();
 
+using NtProcessAction = LONG(NTAPI*)(HANDLE);
+
+NtProcessAction NtProcessFunction(const char* name) {
+    static HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll ? reinterpret_cast<NtProcessAction>(GetProcAddress(ntdll, name)) : nullptr;
+}
+
+bool ResumePcGame() {
+    if (suspendedPcProcesses.empty()) return true;
+    NtProcessAction resume = NtProcessFunction("NtResumeProcess");
+    if (!resume) {
+        Log(L"NtResumeProcess is unavailable");
+        return false;
+    }
+
+    bool ok = true;
+    std::vector<HANDLE> stillSuspended;
+    for (HANDLE process : suspendedPcProcesses) {
+        if (WaitForSingleObject(process, 0) != WAIT_TIMEOUT) {
+            CloseHandle(process);
+            continue;
+        }
+        const LONG status = resume(process);
+        if (status >= 0) {
+            CloseHandle(process);
+        } else {
+            Log(L"could not resume PC game process (NTSTATUS 0x%08lx)", static_cast<unsigned long>(status));
+            stillSuspended.push_back(process);
+            ok = false;
+        }
+    }
+    suspendedPcProcesses = std::move(stillSuspended);
+    if (!ok) pcSuspendNotice = PcSuspendNotice::ResumeFailed;
+    return ok;
+}
+
+bool SuspendPcGame() {
+    if (!gamePc || !gameProc) return false;
+    if (!suspendedPcProcesses.empty()) return true;
+
+    NtProcessAction suspend = NtProcessFunction("NtSuspendProcess");
+    if (!suspend) {
+        Log(L"NtSuspendProcess is unavailable");
+        return false;
+    }
+
+    std::vector<DWORD> pids{gamePid};
+    if (gameJob) {
+        size_t capacity = 64;
+        bool queried = false;
+        while (capacity <= 4096) {
+            const size_t bytes = sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + (capacity - 1) * sizeof(ULONG_PTR);
+            std::vector<BYTE> buffer(bytes);
+            if (QueryInformationJobObject(gameJob, JobObjectBasicProcessIdList, buffer.data(),
+                                          static_cast<DWORD>(bytes), nullptr)) {
+                const auto* list = reinterpret_cast<const JOBOBJECT_BASIC_PROCESS_ID_LIST*>(buffer.data());
+                if (list->NumberOfAssignedProcesses > list->NumberOfProcessIdsInList) {
+                    capacity = list->NumberOfAssignedProcesses;
+                    continue;
+                }
+                for (DWORD i = 0; i < list->NumberOfProcessIdsInList; i++) {
+                    const DWORD pid = static_cast<DWORD>(list->ProcessIdList[i]);
+                    if (pid && std::find(pids.begin(), pids.end(), pid) == pids.end()) pids.push_back(pid);
+                }
+                queried = true;
+                break;
+            }
+            const DWORD error = GetLastError();
+            if (error != ERROR_MORE_DATA) {
+                Log(L"could not enumerate PC game processes (Windows error %lu)", error);
+                return false;
+            }
+            capacity *= 2;
+        }
+        if (!queried) {
+            Log(L"PC game has more processes than can be enumerated for suspend");
+            return false;
+        }
+    }
+
+    std::vector<HANDLE> suspended;
+    DWORD failure = ERROR_SUCCESS;
+    for (DWORD pid : pids) {
+        HANDLE process = OpenProcess(PROCESS_SUSPEND_RESUME | SYNCHRONIZE, FALSE, pid);
+        if (!process) {
+            failure = GetLastError();
+            if (failure == ERROR_INVALID_PARAMETER) continue;
+            Log(L"could not open PC game process %lu for suspend (Windows error %lu)", pid, failure);
+            break;
+        }
+        if (WaitForSingleObject(process, 0) != WAIT_TIMEOUT) {
+            CloseHandle(process);
+            continue;
+        }
+        const LONG status = suspend(process);
+        if (status < 0) {
+            failure = static_cast<DWORD>(status);
+            Log(L"could not suspend PC game process %lu (NTSTATUS 0x%08lx)", pid,
+                static_cast<unsigned long>(status));
+            CloseHandle(process);
+            break;
+        }
+        suspended.push_back(process);
+    }
+
+    if (failure != ERROR_SUCCESS || suspended.empty()) {
+        if (suspended.empty() && failure == ERROR_SUCCESS) Log(L"no active PC game processes could be suspended");
+        suspendedPcProcesses = std::move(suspended);
+        ResumePcGame();
+        return false;
+    }
+    suspendedPcProcesses = std::move(suspended);
+    Log(L"suspended %u PC game process(es)", static_cast<unsigned>(suspendedPcProcesses.size()));
+    return true;
+}
+
 void ShowMenu(bool userAsked = false) {
     if (viewing) {
         ViewerShowMenu(userAsked);
         return;
     }
+    const bool suspendPcGame = gamePc && pcGameSuspendEnabled && gameProc && menuHiddenForGame && !windowVisible;
     windowVisible = true;
     // Decide before hiding the game, which is what holds the focus now.
     bool take = userAsked || OursHasFocus();
     if (gamePid && gameProc) HideGameWindow(GameWindow());
     GiveFocus(hwnd, take);
+    if (suspendPcGame && !SuspendPcGame() && pcSuspendNotice == PcSuspendNotice::None)
+        pcSuspendNotice = PcSuspendNotice::SuspendFailed;
 }
 
 BOOL CALLBACK MonitorProc(HMONITOR, HDC, LPRECT rc, LPARAM lp) {
@@ -879,12 +1003,12 @@ HWND GameWindow() {
 // screen its window is owned by ours, which has the same effect.
 void HideGameWindow(HWND game) {
     if (!game) return;
-    AdoptGameWindow(game);
+    if (!gameNativeWindow) AdoptGameWindow(game);
     // Removing the taskbar button is a request to the shell, so it works
     // even while the emulator is too busy loading to answer its own window
     // messages. Hiding is posted, never sent: a sent message would freeze the
     // menu until the emulator got round to it.
-    if (taskbar) taskbar->DeleteTab(game);
+    if (taskbar && !gameNativeWindow) taskbar->DeleteTab(game);
     if (IsWindowVisible(game)) ShowWindowAsync(game, SW_HIDE);
 }
 
@@ -907,6 +1031,7 @@ void HideAllGameWindows() {
 // hidden outright, because the emulator only reveals its render surface (our
 // "the game is drawing" signal) inside a visible window.
 void ConcealGameWindow(HWND h) {
+    if (gameNativeWindow) return;
     Slow slow{L"removing the emulator's taskbar button"};
     // The button first: that is a request to the shell and returns at once,
     // while taking ownership can wait several hundred milliseconds on an
@@ -979,7 +1104,7 @@ void PlaceOnMenuScreen(HWND game) {
 // Called by Windows the moment the emulator shows a window, so it can be
 // hidden (or adopted) before it has a chance to reach the taskbar.
 HWINEVENTHOOK showHook = nullptr;
-void ShowGameWindow(HWND game);
+void ShowGameWindow(HWND game, bool takeFocus = false);
 
 void CALLBACK OnEmulatorShow(HWINEVENTHOOK, DWORD, HWND h, LONG idObject, LONG, DWORD, DWORD) {
     if (idObject != OBJID_WINDOW || !h || !gameProc) return;
@@ -995,8 +1120,10 @@ void CALLBACK OnEmulatorShow(HWINEVENTHOOK, DWORD, HWND h, LONG idObject, LONG, 
     // taskbar would never list it: the call then waits on the emulator while it
     // is busiest, the menu froze for up to 84 s in two starts out of five, and
     // the momentary taskbar button still appeared. Do not move this.)
-    if (taskbar && !GameMayShow()) taskbar->DeleteTab(h); // at once, before the slower call below
-    AdoptGameWindow(h);
+    if (!gameNativeWindow) {
+        if (taskbar && !GameMayShow()) taskbar->DeleteTab(h); // at once, before the slower call below
+        AdoptGameWindow(h);
+    }
     // The first proper window the emulator shows is the game window.
     if (!gameHwnd && LooksLikeMainWindow(h)) gameHwnd = h;
     if (GameMayShow()) {
@@ -1009,12 +1136,14 @@ void CALLBACK OnEmulatorShow(HWINEVENTHOOK, DWORD, HWND h, LONG idObject, LONG, 
     }
 }
 
-void ShowGameWindow(HWND game) {
+void ShowGameWindow(HWND game, bool takeFocus) {
     if (!game) return;
-    AdoptGameWindow(game);
+    if (!gameNativeWindow) AdoptGameWindow(game);
     // SW_SHOWNA when someone else has the focus, so appearing never steals it.
-    ShowWindowAsync(game, OursHasFocus() ? SW_SHOW : SW_SHOWNA);
-    if (taskbar) taskbar->DeleteTab(game);
+    const bool take = takeFocus || OursHasFocus();
+    ShowWindowAsync(game, take ? SW_SHOW : SW_SHOWNA);
+    if (taskbar && !gameNativeWindow) taskbar->DeleteTab(game);
+    if (take && gameNativeWindow) SetForegroundWindow(game);
 }
 
 // Alt+F4 ends NSW-Home, game included. Windows will not hand Alt+F4 out as a
@@ -1122,11 +1251,14 @@ void OnGameExited() {
     ULONGLONG elapsed = GetTickCount64() - gameStart;
     Log(L"game exited after %llu ms", elapsed);
     const bool wasPc = gamePc;
+    for (HANDLE process : suspendedPcProcesses) CloseHandle(process);
+    suspendedPcProcesses.clear();
     CloseHandle(gameProc);
     if (gameJob) CloseHandle(gameJob);
     gameProc = gameJob = nullptr;
     gameHwnd = gameMainHwnd = nullptr;
     gamePc = false;
+    gameNativeWindow = false;
     gameFamily.clear();
     storePids.clear();
     if (showHook) UnhookWinEvent(showHook);
@@ -1815,15 +1947,13 @@ BOOL CALLBACK PlainDialogProc(HWND h, LPARAM lp) {
 // behind PrepareEmulator's UI.pauseWhenInBackground=false cannot come back),
 // never while a dialog of the emulator's is up, and never by taking the
 // foreground: the emulator is only ever in front when it already was.
-// Why not NtSuspendProcess, which needs no focus and no key: the game's clock
-// would not stop (on resume the game sees the whole time in the menu go by at
-// once: timers, physics, the audio renderer catching up); its audio stream
-// would underrun instead of being paused; its windows stop answering, so after
-// 5 s Windows treats them as hung and may put up a "not responding" ghost
-// window, which is not cloaked; its pad and network threads freeze mid-call;
-// and every call NSW-Home makes into its windows (UI Automation, moving them,
-// sharing its input queue to hand the focus over) would hang. (GPU work
-// already queued completes; a suspended process causes no GPU timeout.)
+// Why not NtSuspendProcess for emulators, which have a proper pause: the game's
+// clock would not stop (on resume the game sees the whole time in the menu go
+// by at once); its audio stream would underrun; its windows stop answering and
+// may be marked hung by Windows; and its pad/network threads freeze mid-call.
+// PC games have no common pause API, so their HOME path deliberately uses
+// NtSuspendProcess instead; the game windows are hidden first and resumed
+// before they are shown or closed.
 // Closing the game while it is paused is unchanged: the job is ended.
 //
 // Applets. A game's software keyboard, controller applet and so on open a
@@ -2994,11 +3124,13 @@ void Reveal(HWND game) {
         return;
     }
     Log(L"revealed");
+    const bool take = OursHasFocus();
     menuHiddenForGame = true;
-    windowVisible = false; // the menu stops drawing; its window stays as the game's owner
+    windowVisible = false;
     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    ShowGameWindow(game);
-    if (game && OursHasFocus()) SetForegroundWindow(game);
+    if (gameNativeWindow) ShowWindow(hwnd, SW_HIDE);
+    ShowGameWindow(game, take);
+    if (game && take && !gameNativeWindow) SetForegroundWindow(game);
 }
 
 // ---- PC games -------------------------------------------------------------
@@ -3494,6 +3626,35 @@ static void GameHomeKey() {
     GameHomeStep(true, true, NowMs(), true);
 }
 
+enum class HomeShortcutCapture { None, Keyboard, Gamepad };
+static HomeShortcutCapture homeShortcutCapture = HomeShortcutCapture::None;
+static ULONGLONG homeShortcutCaptureStarted = 0, homeShortcutLastInput = 0;
+static bool homeShortcutCaptureArmed = false, homeShortcutCaptureSawInput = false;
+static std::vector<int> homeShortcutKeysSeen;
+static WORD homeShortcutButtonsSeen = 0;
+
+static void BeginHomeShortcutCaptureInternal(bool keyboard) {
+    homeShortcutCapture = keyboard ? HomeShortcutCapture::Keyboard : HomeShortcutCapture::Gamepad;
+    homeShortcutCaptureStarted = GetTickCount64();
+    homeShortcutLastInput = 0;
+    homeShortcutCaptureArmed = false;
+    homeShortcutCaptureSawInput = false;
+    homeShortcutKeysSeen.clear();
+    homeShortcutButtonsSeen = 0;
+}
+
+static void ReadHeldKeyboardKeys(bool (&down)[256], std::vector<int>& held) {
+    memset(down, 0, sizeof(bool) * 256);
+    held.clear();
+    for (int vk = 8; vk < 256; vk++) {
+        if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) continue;
+        if (GetAsyncKeyState(vk) & 0x8000) {
+            down[vk] = true;
+            held.push_back(vk);
+        }
+    }
+}
+
 // First press of a direction: act at once and arm the repeat.
 void DirectionDown(int i) {
     dirRepeat[i] = {true, NowMs() + kRepeatDelayMs};
@@ -3502,6 +3663,7 @@ void DirectionDown(int i) {
 
 void PollPads() {
     static WORD prev = 0;
+    static bool prevKeyDown[256] = {};
     static ULONGLONG lastScan = 0;
     static bool present[4] = {true, true, true, true};
 
@@ -3539,10 +3701,77 @@ void PollPads() {
     WORD pressed = buttons & ~prev;
     prev = buttons;
 
-    // While a game has the screen, the pad belongs to the game; only the
-    // Guide button is ours.
+    bool keyDown[256] = {};
+    std::vector<int> heldKeys;
+    if (homeShortcutCapture == HomeShortcutCapture::Keyboard) {
+        ReadHeldKeyboardKeys(keyDown, heldKeys);
+    } else {
+        for (int vk : cfg.homeKeyboardKeys)
+            if (vk >= 8 && vk <= 255) keyDown[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+    bool keyboardChordHeld = !cfg.homeKeyboardKeys.empty();
+    bool keyboardChordPressed = false;
+    for (int vk : cfg.homeKeyboardKeys) {
+        if (vk < 8 || vk > 255) {
+            keyboardChordHeld = false;
+            continue;
+        }
+        keyboardChordHeld = keyboardChordHeld && keyDown[vk];
+        keyboardChordPressed = keyboardChordPressed || (keyDown[vk] && !prevKeyDown[vk]);
+    }
+    memcpy(prevKeyDown, keyDown, sizeof(prevKeyDown));
+
+    if (homeShortcutCapture != HomeShortcutCapture::None) {
+        constexpr ULONGLONG kCaptureTimeoutMs = 15000, kReleaseWaitMs = 300;
+        if (tick - homeShortcutCaptureStarted >= kCaptureTimeoutMs) {
+            homeShortcutCapture = HomeShortcutCapture::None;
+            ui::OnHomeShortcutCaptureFinished(false);
+            return;
+        }
+        const bool keyboard = homeShortcutCapture == HomeShortcutCapture::Keyboard;
+        const WORD padNow = static_cast<WORD>(buttons & 0xF7FF);
+        const bool hasInput = keyboard ? !heldKeys.empty() : padNow != 0;
+        if (!homeShortcutCaptureArmed) {
+            if (!hasInput) homeShortcutCaptureArmed = true;
+            return;
+        }
+        if (hasInput) {
+            homeShortcutCaptureSawInput = true;
+            homeShortcutLastInput = tick;
+            if (keyboard) {
+                for (int vk : heldKeys)
+                    if (std::find(homeShortcutKeysSeen.begin(), homeShortcutKeysSeen.end(), vk) == homeShortcutKeysSeen.end())
+                        homeShortcutKeysSeen.push_back(vk);
+            } else {
+                homeShortcutButtonsSeen |= padNow;
+            }
+            return;
+        }
+        if (homeShortcutCaptureSawInput && tick - homeShortcutLastInput >= kReleaseWaitMs) {
+            if (keyboard) {
+                std::sort(homeShortcutKeysSeen.begin(), homeShortcutKeysSeen.end());
+                cfg.homeKeyboardKeys = homeShortcutKeysSeen;
+            } else {
+                cfg.homePadButtons = homeShortcutButtonsSeen;
+            }
+            SaveConfig();
+            homeShortcutCapture = HomeShortcutCapture::None;
+            ui::OnHomeShortcutCaptureFinished(true);
+        }
+        return;
+    }
+
+    // While a game has the screen, the pad belongs to the game; the Guide
+    // button and configured shortcuts return to the menu.
     if (!windowVisible) {
-        GameHomeStep((pressed & kGuide) != 0, (buttons & kGuide) != 0, NowMs(), false);
+        const bool guidePressed = (pressed & kGuide) != 0;
+        GameHomeStep(guidePressed, (buttons & kGuide) != 0, NowMs(), false);
+        const bool padChordPressed = cfg.homePadButtons && (buttons & cfg.homePadButtons) == cfg.homePadButtons &&
+                                     (pressed & cfg.homePadButtons);
+        const bool keyboardShortcutPressed =
+            keyboardChordHeld && keyboardChordPressed &&
+            std::find(cfg.homeKeyboardKeys.begin(), cfg.homeKeyboardKeys.end(), VK_HOME) == cfg.homeKeyboardKeys.end();
+        if (!guidePressed && (padChordPressed || keyboardShortcutPressed)) GameHomeShort();
         GameHomeStep(false, (GetAsyncKeyState(VK_HOME) & 0x8000) != 0, NowMs(), true);
         return;
     }
@@ -3602,6 +3831,7 @@ bool ownPointer = false;   // the menu draws its own pointer: the system's is hi
 bool swallowChar = false; // the next character message belongs to the key that opened the text box
 
 void OnKey(WPARAM vk, bool autoRepeat) {
+    if (homeShortcutCapture != HomeShortcutCapture::None) return;
     if (ui::WantsText()) {
         // Text entry gets its characters through WM_CHAR.
         return;
@@ -3822,6 +4052,10 @@ std::wstring PickWithDialog(bool folder, bool image = false, bool keys = false) 
 
 } // namespace
 
+void BeginHomeShortcutCapture(bool keyboard) {
+    BeginHomeShortcutCaptureInternal(keyboard);
+}
+
 // ---- services for the UI --------------------------------------------------
 
 void PlaySfx(Sfx s) {
@@ -3900,6 +4134,8 @@ static void FollowGame(HANDLE proc, DWORD pid, const Game* game, const EmuDef* d
     noSignalFrom = 0;
     gameMainHwnd = nullptr;
     gamePc = game->pc;
+    gameNativeWindow = game->pc && game->nativeWindow && game->aumid.empty();
+    pcGameSuspendEnabled = game->pc && game->suspend;
     pcCloseAt = pcSince = 0;
     pcSeen = nullptr;
     gameGoneSince = 0;
@@ -4120,6 +4356,10 @@ void ResumeGameQuiet() {
 
 void ResumeGame() {
     if (!gameProc) return;
+    if (gamePc && !suspendedPcProcesses.empty() && !ResumePcGame()) {
+        pcSuspendNotice = PcSuspendNotice::ResumeFailed;
+        return;
+    }
     HWND g = GameWindow();
     if (!g) return;
     if (viewing) {
@@ -4129,8 +4369,12 @@ void ResumeGame() {
     Log(L"resume");
     windowVisible = false;
     bool take = OursHasFocus();
-    ShowGameWindow(g);
-    if (take) SetForegroundWindow(g);
+    if (gameNativeWindow) {
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(hwnd, SW_HIDE);
+    }
+    ShowGameWindow(g, take);
+    if (take && !gameNativeWindow) SetForegroundWindow(g);
 }
 
 bool ViewerOn() {
@@ -4171,6 +4415,10 @@ void CloseGame() {
         return;
     }
     if (!gameProc) return;
+    if (gamePc && !suspendedPcProcesses.empty() && !ResumePcGame()) {
+        pcSuspendNotice = PcSuspendNotice::ResumeFailed;
+        return;
+    }
     Log(L"close requested");
     closeAsked = true;
     if (gamePc && !pcCloseAt) { // asked first, ended later if need be: see "PC games"
@@ -5635,6 +5883,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         ULONGLONG t1 = GetTickCount64();
         MixGame(gameProc != nullptr);
         PollPads();
+        if (pcSuspendNotice != PcSuspendNotice::None) {
+            const bool resuming = pcSuspendNotice == PcSuspendNotice::ResumeFailed;
+            pcSuspendNotice = PcSuspendNotice::None;
+            ui::OnPcGameSuspendFailed(resuming);
+        }
         if (gameProc && !quit && AltF4Seen()) {
             Log(L"Alt+F4 during a game: ending NSW-Home");
             quit = true;
@@ -5686,8 +5939,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, and the next start counts the time
     // kept on disk until then, see PlayBegin.)
     if (gameProc) {
-        // (A PC game is asked first and given a moment: it may be saving.)
-        HWND w = gamePc ? PcWindow(true) : nullptr;
+        // A PC game is asked first and given a moment: it may be saving. If it
+        // was frozen behind HOME, let it handle the close request before ending it.
+        const bool resumed = !gamePc || ResumePcGame();
+        HWND w = gamePc && resumed ? PcWindow(true) : nullptr;
         if (w && PostMessageW(w, WM_CLOSE, 0, 0)) WaitForSingleObject(gameProc, kPcCloseMs);
         if (gameJob) TerminateJobObject(gameJob, 0);
         else EndGameProcesses();

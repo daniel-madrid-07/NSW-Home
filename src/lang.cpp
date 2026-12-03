@@ -38,17 +38,18 @@ const std::vector<Language> kLanguages = {
     {"EUpt", L"Português", "Portuguese", "9", L"pt-PT", 0, true, L',', 0, L"/", L"https://www.nintendo.com/pt-pt/Noticias/Noticias-e-atualizacoes-11145.html"},
     {"USpt", L"Português (Brasil)", "BrazilianPortuguese", "17", L"pt-BR", 0, true, L',', 0, L"/", L"https://www.nintendo.com/pt-br/whatsnew/"},
     {"EUru", L"Русский", "Russian", "10", L"ru-RU", 0, true, L',', 0, L".", L"https://www.nintendo.com/en-gb/News/News-Updates-11145.html"},
+    {"IDid", L"Bahasa Indonesia", "", "", L"id-ID", 0, true, L',', 0, L"/", L"https://www.nintendo.com/"},
 };
 const int kSpanish = 7;
 
 // Columns of an O line, after the Spanish: the languages other than Spanish (Spain), in this
 // order. A column left empty takes the one named in kFallback (the same language of the other
 // region), or, for Latin American Spanish, the Spanish text itself.
-enum Col { cEnUS, cEnGB, cFr, cFrCA, cDe, cIt, cEs419, cJa, cKo, cZhHans, cZhHant, cNl, cPt, cPtBR, cRu, kCols };
+enum Col { cEnUS, cEnGB, cFr, cFrCA, cDe, cIt, cEs419, cJa, cKo, cZhHans, cZhHant, cNl, cPt, cPtBR, cRu, cId, kCols };
 // Language index (kLanguages) -> its column; -1 for Spanish (Spain).
-const int kColumnOf[] = {cJa, cEnUS, cEnGB, cFr, cFrCA, cDe, cIt, -1, cEs419, cZhHans, cZhHant, cKo, cNl, cPt, cPtBR, cRu};
+const int kColumnOf[] = {cJa, cEnUS, cEnGB, cFr, cFrCA, cDe, cIt, -1, cEs419, cZhHans, cZhHant, cKo, cNl, cPt, cPtBR, cRu, cId};
 // Column -> the column it borrows from when empty (-1 none, -2 the Spanish text).
-const int kFallback[kCols] = {-1, cEnUS, -1, cFr, -1, -1, -2, -1, -1, -1, -1, -1, -1, cPt, -1};
+const int kFallback[kCols] = {-1, cEnUS, -1, cFr, -1, -1, -2, -1, -1, -1, -1, -1, -1, cPt, -1, -1};
 
 // The table is UTF-8 (half the size of wide literals in the program); a language's column is
 // widened when the language is chosen.

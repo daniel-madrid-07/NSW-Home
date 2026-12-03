@@ -145,8 +145,10 @@ int main(int argc, char** argv) {
     printf("addresses\n");
     Check(art::AllowedUrl("https://cdn.cloudflare.steamstatic.com/steam/apps/1/header.jpg"), "Steam's image server");
     Check(art::AllowedUrl("https://cdn1.epicgames.com/offer/x/y.jpg"), "Epic's image server");
+    Check(art::AllowedUrl("https://cdn2.steamgriddb.com/grid/cover.png"), "SteamGridDB's image server");
     Check(!art::AllowedUrl("http://cdn1.epicgames.com/x.jpg"), "not plain http");
     Check(!art::AllowedUrl("https://evil.example.com/x.jpg"), "not another host");
+    Check(!art::AllowedUrl("https://cdn2.steamgriddb.com.evil.example/x.jpg"), "not a lookalike SteamGridDB host");
     Check(!art::AllowedUrl("https://cdn1.epicgames.com/a'b.jpg"), "not odd characters");
     Check(art::Fetch("https://evil.example.com/x.jpg", W(t + "/x.jpg")) == "REFUSED", "refused before anything is asked");
 

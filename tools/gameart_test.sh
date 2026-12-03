@@ -189,6 +189,7 @@ expect "no icon at all: no picture (never a stock one)" "$(field 1) $([ -f "$T/o
 echo "3. in the menu"
 python - "$T" <<'PY'
 import json, os, sys
+from PIL import Image
 t = sys.argv[1]
 sc = os.path.join(t, 'steam', 'steamapps', 'common')
 pc = lambda n, exe, name, **kw: dict({"id": "pc:%016x" % n, "exe": exe.replace('/', '\\'), "name": name}, **kw)
@@ -199,7 +200,14 @@ c = {"setupDone": True, "friendsAsked": True, "emuIdent": 1, "menuStyle": 1, "id
      "pcGames": [pc(0xa1, os.path.join(sc, 'Cuphead', 'Game.exe'), "Cuphead™"),
                  pc(0xa2, os.path.join(sc, 'Alpha Game', 'Game.exe'), "Alpha Game"),
                  pc(0xa3, os.path.join(t, 'epic', 'Kappa', 'Binaries', 'Kappa.exe'), "Kappa"),
-                 pc(0xa4, os.path.join(sc, 'Zeta', 'Game.exe'), "Zeta")]}
+                 pc(0xa4, os.path.join(sc, 'Zeta', 'Game.exe'), "Zeta"),
+                 pc(0xa5, os.path.join(t, 'plain', 'Tool.exe'), "Grid cover",
+                    art="steamgriddb:123:0123456789abcdef")]}
+icons = os.path.join(t, 'data', 'icons')
+os.makedirs(icons, exist_ok=True)
+Image.new('RGB', (512, 512), (20, 30, 40)).save(os.path.join(icons, 'pc_00000000000000a5.png'))
+Image.new('RGB', (512, 512), (40, 120, 200)).save(
+    os.path.join(icons, 'pc_00000000000000a5_sgdb_0123456789abcdef.png'))
 json.dump(c, open(os.path.join(t, 'data', 'config.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 PY
 ICONS=$(icons)
@@ -209,10 +217,17 @@ expect "a program titled as it (Cuphead™): that icon" "$(echo "$ICONS" | grep 
 expect "and no picture made for it" "$([ -f "$T/data/icons/pc_00000000000000a1.png" ] && echo made || echo none)" "none"
 expect "a Steam program: its tile, once listed" "$(echo "$ICONS" | grep '^pc:00000000000000a2=' | cut -d= -f2)" "pc_00000000000000a2.png"
 expect "an Epic program: its tile" "$(echo "$ICONS" | grep '^pc:00000000000000a3=' | cut -d= -f2)" "pc_00000000000000a3.png"
+expect "a selected SteamGridDB cover uses its unique file" "$(echo "$ICONS" | grep '^pc:00000000000000a5=' | cut -d= -f2)" "pc_00000000000000a5_sgdb_0123456789abcdef.png"
 near "the Steam tile is the capsule" "$T/data/icons/pc_00000000000000a2.png" 256 256 "200,30,30"
-expect "what made each is kept" "$(q "[g.get('art') for g in c['pcGames']]")" "[None, 'steam:100', 'epic:cat1', 'icon-retry']"
+expect "what made each is kept" "$(q "[g.get('art') for g in c['pcGames']]")" "[None, 'steam:100', 'epic:cat1', 'icon-retry', 'steamgriddb:123:0123456789abcdef']"
 seq home home 20 "NOP@0"
 seq home2 home-2 30 "NOP@0"
+if nsw "$EXE" --no-setup --shot sc-options-busy-2 "$(W "$T/shots/options_busy.png")" >/dev/null 2>&1 &&
+   [ -s "$T/shots/options_busy.png" ]; then
+    ok "a busy overlay on a Switch 2 game's options renders"
+else
+    bad "a busy overlay on a Switch 2 game's options renders"
+fi
 NSWHOME_STEAMCDN="$(U "$T/cdn")" seq retry home 5 "NOP@0"
 expect "offline before: tried again at the next start" "$(q "c['pcGames'][3].get('art')")" "icon"
 mkdir -p "$T/cdn/600" && cp "$T/out/alpha.png" "$T/cdn/600/library_600x900.jpg"

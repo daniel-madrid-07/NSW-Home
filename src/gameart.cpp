@@ -4,6 +4,7 @@
 #include "pchost.h"
 #include "update.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -680,6 +681,88 @@ std::vector<std::string> EpicImageUrls(const EpicApp& app) {
     return out;
 }
 
+namespace {
+std::string GridApi(const std::string& path, const std::string& apiKey, std::string& body) {
+    if (apiKey.empty()) return "NO_API_KEY";
+    return update::GetPublic("www.steamgriddb.com", "/api/v2" + path, body, 4u << 20, apiKey);
+}
+
+std::string JsonId(const J* value) {
+    if (!value) return {};
+    if (value->t == J::Str || value->t == J::Num) return value->s;
+    return {};
+}
+
+std::string UrlEncode(const std::string& text) {
+    static const char hex[] = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : text) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~')
+            out += static_cast<char>(c);
+        else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out;
+}
+} // namespace
+
+std::string SteamGridGames(const std::wstring& name, const std::string& apiKey, std::vector<SteamGridGame>& out) {
+    out.clear();
+    if (name.empty()) return "NO_NAME";
+    std::string body;
+    std::string err = GridApi("/search/autocomplete/" + UrlEncode(Narrow(name)), apiKey, body);
+    if (!err.empty()) return err;
+    J root;
+    if (!ParseJson(body, root) || root.t != J::Obj || !JTrue(root.get("success"))) return "BAD_RESPONSE";
+    const J* data = root.get("data");
+    if (!data || data->t != J::Arr) return "BAD_RESPONSE";
+    for (const J& item : data->a) {
+        if (item.t != J::Obj) continue;
+        const std::string id = JsonId(item.get("id"));
+        const std::string title = item.str("name");
+        if (id.empty() || title.empty()) continue;
+        out.push_back({id, Widen(title)});
+    }
+    return {};
+}
+
+std::string SteamGridImages(const std::string& gameId, const std::string& apiKey, int resolution,
+                            std::vector<SteamGridImage>& out) {
+    out.clear();
+    if (gameId.empty() || gameId.size() > 20 ||
+        !std::all_of(gameId.begin(), gameId.end(), [](unsigned char c) { return isdigit(c); }))
+        return "BAD_ID";
+    if (resolution != 512 && resolution != 1024) return "BAD_RESOLUTION";
+    std::string body;
+    std::string err = GridApi("/grids/game/" + gameId + "?dimensions=" + std::to_string(resolution) + "x" +
+                                  std::to_string(resolution),
+                              apiKey, body);
+    if (!err.empty()) return err;
+    J root;
+    if (!ParseJson(body, root) || root.t != J::Obj || !JTrue(root.get("success"))) return "BAD_RESPONSE";
+    const J* data = root.get("data");
+    if (!data || data->t != J::Arr) return "BAD_RESPONSE";
+    for (const J& item : data->a) {
+        if (item.t != J::Obj) continue;
+        const std::string url = item.str("url");
+        const std::string thumb = item.str("thumb");
+        const std::string id = JsonId(item.get("id"));
+        const J* width = item.get("width");
+        const J* height = item.get("height");
+        if (url.empty() || !width || !height || (width->t != J::Num && width->t != J::Str) ||
+            (height->t != J::Num && height->t != J::Str) || !AllowedUrl(url))
+            continue;
+        const int w = atoi(width->s.c_str()), h = atoi(height->s.c_str());
+        if (w != h || w != resolution) continue;
+        out.push_back({url, AllowedUrl(thumb) ? thumb : std::string(), id, w, h});
+    }
+    return {};
+}
+
 bool AllowedUrl(const std::string& url) {
     if (StartsWith(url, "file://")) return true;
     if (!StartsWith(url, "https://")) return false;
@@ -689,7 +772,8 @@ bool AllowedUrl(const std::string& url) {
     static const char* const hosts[] = {"cdn.cloudflare.steamstatic.com", "cdn.akamai.steamstatic.com",
                                         "shared.cloudflare.steamstatic.com", "shared.akamai.steamstatic.com",
                                         "steamcdn-a.akamaihd.net", "cdn1.epicgames.com", "cdn2.epicgames.com",
-                                        "cdn1.unrealengine.com", "cdn2.unrealengine.com"};
+                                        "cdn1.unrealengine.com", "cdn2.unrealengine.com", "cdn.steamgriddb.com",
+                                        "cdn2.steamgriddb.com"};
     for (const char* h : hosts)
         if (host == h) {
             // Plain characters only: the address goes into a request (and, off
