@@ -23174,6 +23174,11 @@ void OnHomePressed() {
     Touch();
 }
 
+void OnPcGameSuspendFailed(bool resuming) {
+    Info(LangText(resuming ? L"No se pudo reanudar el juego. El menú seguirá abierto; inténtalo de nuevo."
+                           : L"No se pudo pausar el juego. El juego sigue ejecutándose."));
+}
+
 void OnHomeShortcutCaptureFinished(bool saved) {
     Info(LangText(saved ? L"Shortcut saved." : L"Shortcut capture timed out; no change was made."));
 }

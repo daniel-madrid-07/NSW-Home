@@ -653,6 +653,8 @@ void OnHomeShortcutCaptureFinished(bool saved);
 // The running game has started to draw: the loading mark fades out (12 frames)
 // before the game's window is shown.
 void OnGameReady();
+// A PC game's processes could not be suspended or resumed from HOME.
+void OnPcGameSuspendFailed(bool resuming);
 // The game was resumed from the menu (the game viewer): the menu goes from
 // over its picture in a few frames, still drawn while MenuLeaving.
 void OnResumed();

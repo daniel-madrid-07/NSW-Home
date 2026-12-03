@@ -41,6 +41,8 @@ O("No se pudo guardar la carátula.", "Could not save the cover.", "", "", "", "
 O("Windows error: %1", "Windows error: %1", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Kode kesalahan Windows: %1")
 O("El acceso directo no contiene un programa ejecutable válido.", "The shortcut does not point to a valid executable.", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Shortcut tidak mengarah ke file executable yang valid.")
 O("Elige un juego o programa, no un emulador.", "Choose a game or program, not an emulator.", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Pilih game atau program, bukan emulator.")
+O("No se pudo pausar el juego. El juego sigue ejecutándose.", "Could not suspend the game. The game is still running.", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Tidak dapat menangguhkan game. Game masih berjalan.")
+O("No se pudo reanudar el juego. El menú seguirá abierto; inténtalo de nuevo.", "Could not resume the game. The menu will stay open; try again.", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "Tidak dapat melanjutkan game. Menu akan tetap terbuka; coba lagi.")
 
 // ---- names, the same in every language
 K("NSW-Home")

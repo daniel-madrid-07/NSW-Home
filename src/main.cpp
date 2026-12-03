@@ -79,6 +79,9 @@ WINDOWPLACEMENT windowedPlacement = {sizeof(WINDOWPLACEMENT)};
 HANDLE gameProc = nullptr;
 HANDLE gameJob = nullptr;
 DWORD gamePid = 0;
+std::vector<HANDLE> suspendedPcProcesses;
+enum class PcSuspendNotice { None, SuspendFailed, ResumeFailed };
+PcSuspendNotice pcSuspendNotice = PcSuspendNotice::None;
 DWORD gamePidForFocus() { return gameProc ? gamePid : 0; }
 ULONGLONG gameStart = 0;
 ULONGLONG gameWindowSeen = 0; // tick when the emulator window first showed up
@@ -716,16 +719,135 @@ void ViewerShowMenu(bool userAsked);
 void ViewerOnShow(HWND h);
 void ViewerGameEnded();
 
+using NtProcessAction = LONG(NTAPI*)(HANDLE);
+
+NtProcessAction NtProcessFunction(const char* name) {
+    static HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll ? reinterpret_cast<NtProcessAction>(GetProcAddress(ntdll, name)) : nullptr;
+}
+
+bool ResumePcGame() {
+    if (suspendedPcProcesses.empty()) return true;
+    NtProcessAction resume = NtProcessFunction("NtResumeProcess");
+    if (!resume) {
+        Log(L"NtResumeProcess is unavailable");
+        return false;
+    }
+
+    bool ok = true;
+    std::vector<HANDLE> stillSuspended;
+    for (HANDLE process : suspendedPcProcesses) {
+        if (WaitForSingleObject(process, 0) != WAIT_TIMEOUT) {
+            CloseHandle(process);
+            continue;
+        }
+        const LONG status = resume(process);
+        if (status >= 0) {
+            CloseHandle(process);
+        } else {
+            Log(L"could not resume PC game process (NTSTATUS 0x%08lx)", static_cast<unsigned long>(status));
+            stillSuspended.push_back(process);
+            ok = false;
+        }
+    }
+    suspendedPcProcesses = std::move(stillSuspended);
+    if (!ok) pcSuspendNotice = PcSuspendNotice::ResumeFailed;
+    return ok;
+}
+
+bool SuspendPcGame() {
+    if (!gamePc || !gameProc) return false;
+    if (!suspendedPcProcesses.empty()) return true;
+
+    NtProcessAction suspend = NtProcessFunction("NtSuspendProcess");
+    if (!suspend) {
+        Log(L"NtSuspendProcess is unavailable");
+        return false;
+    }
+
+    std::vector<DWORD> pids{gamePid};
+    if (gameJob) {
+        size_t capacity = 64;
+        bool queried = false;
+        while (capacity <= 4096) {
+            const size_t bytes = sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + (capacity - 1) * sizeof(ULONG_PTR);
+            std::vector<BYTE> buffer(bytes);
+            if (QueryInformationJobObject(gameJob, JobObjectBasicProcessIdList, buffer.data(),
+                                          static_cast<DWORD>(bytes), nullptr)) {
+                const auto* list = reinterpret_cast<const JOBOBJECT_BASIC_PROCESS_ID_LIST*>(buffer.data());
+                if (list->NumberOfAssignedProcesses > list->NumberOfProcessIdsInList) {
+                    capacity = list->NumberOfAssignedProcesses;
+                    continue;
+                }
+                for (DWORD i = 0; i < list->NumberOfProcessIdsInList; i++) {
+                    const DWORD pid = static_cast<DWORD>(list->ProcessIdList[i]);
+                    if (pid && std::find(pids.begin(), pids.end(), pid) == pids.end()) pids.push_back(pid);
+                }
+                queried = true;
+                break;
+            }
+            const DWORD error = GetLastError();
+            if (error != ERROR_MORE_DATA) {
+                Log(L"could not enumerate PC game processes (Windows error %lu)", error);
+                return false;
+            }
+            capacity *= 2;
+        }
+        if (!queried) {
+            Log(L"PC game has more processes than can be enumerated for suspend");
+            return false;
+        }
+    }
+
+    std::vector<HANDLE> suspended;
+    DWORD failure = ERROR_SUCCESS;
+    for (DWORD pid : pids) {
+        HANDLE process = OpenProcess(PROCESS_SUSPEND_RESUME | SYNCHRONIZE, FALSE, pid);
+        if (!process) {
+            failure = GetLastError();
+            if (failure == ERROR_INVALID_PARAMETER) continue;
+            Log(L"could not open PC game process %lu for suspend (Windows error %lu)", pid, failure);
+            break;
+        }
+        if (WaitForSingleObject(process, 0) != WAIT_TIMEOUT) {
+            CloseHandle(process);
+            continue;
+        }
+        const LONG status = suspend(process);
+        if (status < 0) {
+            failure = static_cast<DWORD>(status);
+            Log(L"could not suspend PC game process %lu (NTSTATUS 0x%08lx)", pid,
+                static_cast<unsigned long>(status));
+            CloseHandle(process);
+            break;
+        }
+        suspended.push_back(process);
+    }
+
+    if (failure != ERROR_SUCCESS || suspended.empty()) {
+        if (suspended.empty() && failure == ERROR_SUCCESS) Log(L"no active PC game processes could be suspended");
+        suspendedPcProcesses = std::move(suspended);
+        ResumePcGame();
+        return false;
+    }
+    suspendedPcProcesses = std::move(suspended);
+    Log(L"suspended %u PC game process(es)", static_cast<unsigned>(suspendedPcProcesses.size()));
+    return true;
+}
+
 void ShowMenu(bool userAsked = false) {
     if (viewing) {
         ViewerShowMenu(userAsked);
         return;
     }
+    const bool suspendPcGame = gamePc && gameProc && menuHiddenForGame && !windowVisible;
     windowVisible = true;
     // Decide before hiding the game, which is what holds the focus now.
     bool take = userAsked || OursHasFocus();
     if (gamePid && gameProc) HideGameWindow(GameWindow());
     GiveFocus(hwnd, take);
+    if (suspendPcGame && !SuspendPcGame() && pcSuspendNotice == PcSuspendNotice::None)
+        pcSuspendNotice = PcSuspendNotice::SuspendFailed;
 }
 
 BOOL CALLBACK MonitorProc(HMONITOR, HDC, LPRECT rc, LPARAM lp) {
@@ -1128,6 +1250,8 @@ void OnGameExited() {
     ULONGLONG elapsed = GetTickCount64() - gameStart;
     Log(L"game exited after %llu ms", elapsed);
     const bool wasPc = gamePc;
+    for (HANDLE process : suspendedPcProcesses) CloseHandle(process);
+    suspendedPcProcesses.clear();
     CloseHandle(gameProc);
     if (gameJob) CloseHandle(gameJob);
     gameProc = gameJob = nullptr;
@@ -1822,15 +1946,13 @@ BOOL CALLBACK PlainDialogProc(HWND h, LPARAM lp) {
 // behind PrepareEmulator's UI.pauseWhenInBackground=false cannot come back),
 // never while a dialog of the emulator's is up, and never by taking the
 // foreground: the emulator is only ever in front when it already was.
-// Why not NtSuspendProcess, which needs no focus and no key: the game's clock
-// would not stop (on resume the game sees the whole time in the menu go by at
-// once: timers, physics, the audio renderer catching up); its audio stream
-// would underrun instead of being paused; its windows stop answering, so after
-// 5 s Windows treats them as hung and may put up a "not responding" ghost
-// window, which is not cloaked; its pad and network threads freeze mid-call;
-// and every call NSW-Home makes into its windows (UI Automation, moving them,
-// sharing its input queue to hand the focus over) would hang. (GPU work
-// already queued completes; a suspended process causes no GPU timeout.)
+// Why not NtSuspendProcess for emulators, which have a proper pause: the game's
+// clock would not stop (on resume the game sees the whole time in the menu go
+// by at once); its audio stream would underrun; its windows stop answering and
+// may be marked hung by Windows; and its pad/network threads freeze mid-call.
+// PC games have no common pause API, so their HOME path deliberately uses
+// NtSuspendProcess instead; the game windows are hidden first and resumed
+// before they are shown or closed.
 // Closing the game while it is paused is unchanged: the job is ended.
 //
 // Applets. A game's software keyboard, controller applet and so on open a
@@ -4232,6 +4354,10 @@ void ResumeGameQuiet() {
 
 void ResumeGame() {
     if (!gameProc) return;
+    if (gamePc && !suspendedPcProcesses.empty() && !ResumePcGame()) {
+        pcSuspendNotice = PcSuspendNotice::ResumeFailed;
+        return;
+    }
     HWND g = GameWindow();
     if (!g) return;
     if (viewing) {
@@ -4287,6 +4413,10 @@ void CloseGame() {
         return;
     }
     if (!gameProc) return;
+    if (gamePc && !suspendedPcProcesses.empty() && !ResumePcGame()) {
+        pcSuspendNotice = PcSuspendNotice::ResumeFailed;
+        return;
+    }
     Log(L"close requested");
     closeAsked = true;
     if (gamePc && !pcCloseAt) { // asked first, ended later if need be: see "PC games"
@@ -5751,6 +5881,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         ULONGLONG t1 = GetTickCount64();
         MixGame(gameProc != nullptr);
         PollPads();
+        if (pcSuspendNotice != PcSuspendNotice::None) {
+            const bool resuming = pcSuspendNotice == PcSuspendNotice::ResumeFailed;
+            pcSuspendNotice = PcSuspendNotice::None;
+            ui::OnPcGameSuspendFailed(resuming);
+        }
         if (gameProc && !quit && AltF4Seen()) {
             Log(L"Alt+F4 during a game: ending NSW-Home");
             quit = true;
@@ -5802,8 +5937,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, and the next start counts the time
     // kept on disk until then, see PlayBegin.)
     if (gameProc) {
-        // (A PC game is asked first and given a moment: it may be saving.)
-        HWND w = gamePc ? PcWindow(true) : nullptr;
+        // A PC game is asked first and given a moment: it may be saving. If it
+        // was frozen behind HOME, let it handle the close request before ending it.
+        const bool resumed = !gamePc || ResumePcGame();
+        HWND w = gamePc && resumed ? PcWindow(true) : nullptr;
         if (w && PostMessageW(w, WM_CLOSE, 0, 0)) WaitForSingleObject(gameProc, kPcCloseMs);
         if (gameJob) TerminateJobObject(gameJob, 0);
         else EndGameProcesses();
