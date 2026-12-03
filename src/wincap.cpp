@@ -210,4 +210,47 @@ void ShowNotice(const uint8_t* premulBgra, int w, int h, int x, int y, int ms) {
     SetTimer(notice, 1, 16, nullptr);
 }
 
+// The quick settings over the running game (issue #31): a layered window owned by
+// the menu's, so that it always lies just over it and over the game's live picture
+// that DWM draws on it. Never activated, transparent to the mouse (a click goes to
+// the menu's window, which reads it), no taskbar button. Kept between frames.
+static HWND layer = nullptr;
+
+static LRESULT CALLBACK LayerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_NCDESTROY && h == layer) layer = nullptr;
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+bool ShowLayer(HWND owner, const uint8_t* premulBgra, int w, int h, int x, int y) {
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc = {sizeof(wc)};
+        wc.lpfnWndProc = LayerProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"NSWHomeQuickLayer";
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+    Dib d;
+    if (w <= 0 || h <= 0 || !d.Make(w, h)) return false;
+    memcpy(d.bits, premulBgra, static_cast<size_t>(w) * h * 4);
+    const bool fresh = !layer;
+    if (fresh)
+        layer = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT, L"NSWHomeQuickLayer", L"",
+                                WS_POPUP, x, y, w, h, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!layer) return false;
+    POINT src = {0, 0}, pos = {x, y};
+    SIZE size = {w, h};
+    BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    const bool ok = UpdateLayeredWindow(layer, nullptr, &pos, &size, d.dc, &src, 0, &bf, ULW_ALPHA) != 0;
+    if (fresh) SetWindowPos(layer, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    return ok;
+}
+
+void HideLayer() {
+    if (layer) DestroyWindow(layer);
+    layer = nullptr;
+}
+
 } // namespace wincap

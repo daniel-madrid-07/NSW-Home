@@ -910,6 +910,12 @@ void ResumeGameQuiet() {
     ResumeGame();
 }
 
+// (The quick settings over a live game are Windows only: drawn in the window.)
+void DrawOverGame(float, float, float, float, void (*draw)()) {
+    draw();
+}
+void QuickOverGameToMenu() {}
+
 bool LaunchCovering() {
     return session.stage == Stage::Covering || session.stage == Stage::FadingOut;
 }

@@ -3435,10 +3435,95 @@ static void GameHomeShort() {
     ui::OnHomePressed();
 }
 
-// The hold: a still of the game's picture, the menu's window up with it and the panel.
+// ---- the quick settings over the live game (issue #31) ----
+// On the console the game goes on behind the quick settings. Here the game's
+// picture is a DWM thumbnail drawn over the menu's window (ViewerUpdate), and
+// nothing the menu draws in its own window can lie over a thumbnail; so the
+// panel is drawn into a picture of its own (gfx::Layer) and shown in a layered
+// window owned by the menu's (wincap::ShowLayer): always just over it, never
+// activated, transparent to the mouse (a click reaches the menu's window, as
+// it would without the panel). The menu's window keeps the keyboard and reads
+// the pads, as when the menu is up; the game is not paused.
+bool quickLayerShown = false;
+bool quickLayerDrawing = false; // inside gfx::Layer: the picture must not be let go (the panel may close in its last frame)
+
+static void HideQuickLayer() {
+    if (!quickLayerShown || quickLayerDrawing) return; // (drawing: DrawOverGame hides it after)
+    wincap::HideLayer();
+    gfx::LayerRelease();
+    quickLayerShown = false;
+}
+
+void DrawOverGameHere(float x, float y, float w, float h, void (*draw)()) {
+    const float s = gfx::PixelsPerUnit();
+    float px = 0, py = 0;
+    gfx::ToPixels(x, y, px, py);
+    const int pw = static_cast<int>(ceilf(w * s)), ph = static_cast<int>(ceilf(h * s));
+    static std::vector<uint8_t> pixels;
+    quickLayerDrawing = true;
+    const bool drawn = s > 0 && pw > 0 && ph > 0 && gfx::Layer(pw, ph, s, x, y, draw, pixels);
+    quickLayerDrawing = false;
+    if (!drawn) {
+        draw(); // (no picture could be made: in the menu's window, under the game's picture)
+        return;
+    }
+    if (!ui::QuickOverGameOn()) { // closed by this very drawing
+        HideQuickLayer();
+        return;
+    }
+    if (simulate) {
+        // (--shotseq with NSWHOME_QUICK_LIVE=1: the window's picture, as a file in the data folder.)
+        std::vector<uint8_t> rgba(pixels.size());
+        for (size_t i = 0; i + 3 < pixels.size(); i += 4) {
+            const uint8_t a = pixels[i + 3];
+            auto un = [a](uint8_t c) { return static_cast<uint8_t>(a ? (std::min)(255, c * 255 / a) : 0); };
+            rgba[i] = un(pixels[i + 2]), rgba[i + 1] = un(pixels[i + 1]), rgba[i + 2] = un(pixels[i]), rgba[i + 3] = a;
+        }
+        gfx::SavePixelsPng(DataDir() + L"\\quick_layer.png", pw, ph, rgba);
+        quickLayerShown = true;
+        return;
+    }
+    POINT o = {static_cast<LONG>(lroundf(px)), static_cast<LONG>(lroundf(py))};
+    ClientToScreen(hwnd, &o);
+    if (!quickLayerShown) Log(L"quick settings: drawn over the live game (%dx%d at %ld,%ld)", pw, ph, o.x, o.y);
+    quickLayerShown = wincap::ShowLayer(hwnd, pixels.data(), pw, ph, o.x, o.y) || quickLayerShown;
+}
+
+// Once a pass: the panel's window goes with the panel.
+static void QuickLayerTrack() {
+    if (quickLayerShown && (!ui::QuickOverGameLive() || (!simulate && IsIconic(hwnd)))) HideQuickLayer();
+}
+
+void ShowMenu(bool userAsked);
+
+void QuickOverGameToMenuHere() {
+    HideQuickLayer();
+    if (!simulate) ShowMenu(true);
+}
+
+// The hold: the panel over the game. Over the game viewer's live picture it is
+// drawn in a window of its own and the game goes on (above); otherwise (a game
+// shown in its own window) a still of the game's picture is taken, the menu's
+// window comes up with it and the panel, and the game is paused as for HOME.
 static void GameHomeHold() {
     pads::TakeHomeHold(); // this hold is spent: the menu must not take it for one of its own
     std::wstring still;
+    wchar_t liveTest[4] = L"";
+    if (simulate) GetEnvironmentVariableW(L"NSWHOME_QUICK_LIVE", liveTest, ARRAYSIZE(liveTest));
+    const bool live = simulate ? !wcscmp(liveTest, L"1") : ViewerOn() && GameShowing();
+    if (live) {
+        // (--shotseq: quick_test.jpg stands for the game's picture in the menu's window.)
+        const std::wstring f = DataDir() + L"\\quick_test.jpg";
+        if (simulate && GetFileAttributesW(f.c_str()) != INVALID_FILE_ATTRIBUTES) still = f;
+        Log(L"quick settings over the game");
+        Log(L"quick settings: the game goes on behind them");
+        ui::OpenQuickOverGame(still, true);
+        if (!simulate) {
+            windowVisible = true; // the menu's window draws and takes the pads; the game's picture stays over it
+            if (OursHasFocus()) TakeFocusFromGame();
+        }
+        return;
+    }
     if (simulate) {
         // (--shotseq: quick_test.jpg in the data folder stands for the game's picture.)
         const std::wstring f = DataDir() + L"\\quick_test.jpg";
@@ -4107,6 +4192,7 @@ std::string LaunchGame(const std::string& id) {
 }
 
 void ResumeGameQuiet() {
+    HideQuickLayer();
     if (simulate) {
         Log(L"resume (quick settings closed)"); // (--shotseq: no game to give the screen to)
         return;
@@ -4116,6 +4202,14 @@ void ResumeGameQuiet() {
         return;
     }
     ResumeGame();
+}
+
+// (app.h: see DrawOverGameHere and QuickOverGameToMenuHere.)
+void DrawOverGame(float x, float y, float w, float h, void (*draw)()) {
+    DrawOverGameHere(x, y, w, h, draw);
+}
+void QuickOverGameToMenu() {
+    QuickOverGameToMenuHere();
 }
 
 void ResumeGame() {
@@ -5635,6 +5729,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         ULONGLONG t1 = GetTickCount64();
         MixGame(gameProc != nullptr);
         PollPads();
+        QuickLayerTrack();
         if (gameProc && !quit && AltF4Seen()) {
             Log(L"Alt+F4 during a game: ending NSW-Home");
             quit = true;

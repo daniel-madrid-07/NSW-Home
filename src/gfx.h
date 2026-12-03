@@ -94,6 +94,12 @@ bool SaveOffscreenPng(const std::wstring& file);
 // target is left as it was. For the small notice shown over a game; `draw`
 // may use shapes and text, not images.
 bool Snapshot(UINT w, UINT h, float unitPx, void (*draw)(), std::vector<uint8_t>& premulBgra);
+// Windows only: the same into a picture kept from call to call (while its size
+// stays), in which layout point (ox, oy) is the top left corner; `draw` may use
+// images too (decoded once more for this picture). For the quick settings
+// drawn over the running game (issue #31). LayerRelease lets it all go.
+bool Layer(UINT w, UINT h, float unitPx, float ox, float oy, void (*draw)(), std::vector<uint8_t>& premulBgra);
+void LayerRelease();
 
 void Begin(Color clear);
 // Returns false when the device was lost; the target is rebuilt and the
@@ -120,6 +126,8 @@ std::wstring DiagPath();
 
 // Design-space <-> window pixels (for mouse hit testing).
 void ToDesign(int px, int py, float& x, float& y);
+// The other way: target pixels of layout point (x, y) (the enlarged view left out).
+void ToPixels(float x, float y, float& px, float& py);
 // How many pixels of the target one layout unit takes right now: 1.5 on a
 // 1920x1080 screen, 2 at 2560x1440, 3 at 3840x2160 (less with the screen size
 // adjusted down). It changes when the window is resized.
