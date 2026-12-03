@@ -109,6 +109,7 @@ HWND gameHwnd = nullptr;    // the emulator's main window, once found
 HWND gameMainHwnd = nullptr;
 bool gamePc = false;        // what is running is a PC game, not an emulator (see "PC games" below)
 bool gameNativeWindow = false; // this PC game's window is handed to Windows unchanged
+bool pcGameSuspendEnabled = true;
 // A Microsoft Store app or game running: its package family. Its processes are the
 // game's (it has no job of ours), and a UWP app's window is the frame the shell's
 // ApplicationFrameHost draws around it (see GameWindowPid).
@@ -840,7 +841,7 @@ void ShowMenu(bool userAsked = false) {
         ViewerShowMenu(userAsked);
         return;
     }
-    const bool suspendPcGame = gamePc && gameProc && menuHiddenForGame && !windowVisible;
+    const bool suspendPcGame = gamePc && pcGameSuspendEnabled && gameProc && menuHiddenForGame && !windowVisible;
     windowVisible = true;
     // Decide before hiding the game, which is what holds the focus now.
     bool take = userAsked || OursHasFocus();
@@ -4134,6 +4135,7 @@ static void FollowGame(HANDLE proc, DWORD pid, const Game* game, const EmuDef* d
     gameMainHwnd = nullptr;
     gamePc = game->pc;
     gameNativeWindow = game->pc && game->nativeWindow && game->aumid.empty();
+    pcGameSuspendEnabled = game->pc && game->suspend;
     pcCloseAt = pcSince = 0;
     pcSeen = nullptr;
     gameGoneSince = 0;

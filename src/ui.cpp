@@ -14801,6 +14801,16 @@ void PcOptions() {
                 SaveConfig();
             }, LangText(L"Se aplicará en el próximo inicio. NSW-Home se oculta mientras juegas; usa el atajo de teclado para volver."));
             rows.push_back(std::move(native));
+            Row suspend = TogRow(LangText(L"Suspender el juego al abrir HOME"), game->suspend, [id] {
+                for (PcGame& saved : cfg.pcGames)
+                    if (saved.id == id) {
+                        saved.suspend = !saved.suspend;
+                        if (Game* current = FindGame(id)) current->suspend = saved.suspend;
+                        break;
+                    }
+                SaveConfig();
+            }, LangText(L"Se aplicará en el próximo inicio. Si se desactiva, el juego seguirá ejecutándose mientras NSW-Home esté abierto."));
+            rows.push_back(std::move(suspend));
         }
 #endif
         GameImageRows(rows, id);
