@@ -2893,7 +2893,7 @@ void LoadConfig() {
         for (const auto& g : a->arr)
             if (!g.s("id").empty() && !g.s("exe").empty())
                 cfg.pcGames.push_back({g.s("id"), Widen(g.s("exe")), Widen(g.s("name")), Widen(g.s("args")), Widen(g.s("aumid")),
-                                       g.s("art"), g.s("launcher"), g.boolean("nativeWindow", false), g.boolean("suspend", true)});
+                                       g.s("art"), g.s("launcher"), g.boolean("nativeWindow", false), g.boolean("suspend", false)});
     cfg.ownFirmware = Widen(j.s("ownFirmware"));
     cfg.ownKeys = Widen(j.s("ownKeys"));
     cfg.title = Widen(j.s("title"));
@@ -3089,7 +3089,7 @@ void SaveConfig() {
              (cfg.pcGames[i].art.empty() ? std::string() : ", \"art\": " + Quote(cfg.pcGames[i].art)) +
              (cfg.pcGames[i].launcher.empty() ? std::string() : ", \"launcher\": " + Quote(cfg.pcGames[i].launcher)) +
              (cfg.pcGames[i].nativeWindow ? ", \"nativeWindow\": true" : "") +
-             (cfg.pcGames[i].suspend ? std::string() : ", \"suspend\": false") + "}";
+             (cfg.pcGames[i].suspend ? ", \"suspend\": true" : std::string()) + "}";
     o += "],\n";
     o += "  \"gameDirs\": [";
     for (size_t i = 0; i < cfg.gameDirs.size(); i++) o += (i ? ", " : "") + Quote(cfg.gameDirs[i]);

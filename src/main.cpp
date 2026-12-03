@@ -109,7 +109,7 @@ HWND gameHwnd = nullptr;    // the emulator's main window, once found
 HWND gameMainHwnd = nullptr;
 bool gamePc = false;        // what is running is a PC game, not an emulator (see "PC games" below)
 bool gameNativeWindow = false; // this PC game's window is handed to Windows unchanged
-bool pcGameSuspendEnabled = true;
+bool pcGameSuspendEnabled = false;
 // A Microsoft Store app or game running: its package family. Its processes are the
 // game's (it has no job of ours), and a UWP app's window is the frame the shell's
 // ApplicationFrameHost draws around it (see GameWindowPid).
