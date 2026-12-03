@@ -93,6 +93,9 @@ void Remove(uint64_t handle);
 void Feed(uint64_t handle, const uint8_t* report, size_t size);
 // XInput slots are polled by the app (it had them before any of this).
 void SetXInput(int slot, bool present, uint16_t buttons, float lx, float ly);
+// An XInput slot's battery in percent (XInputGetBatteryInformation, or what
+// another front end's pad library says); -1 for a wired pad or an unknown level.
+void SetXInputBattery(int slot, int percent);
 // The rest of a slot's state, for the pages that show a pad live.
 void SetXInputMore(int slot, float rx, float ry, float lt, float rt);
 

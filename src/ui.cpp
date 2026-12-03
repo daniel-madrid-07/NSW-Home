@@ -2228,6 +2228,67 @@ void PcLogError(const std::string& gameId, const std::string& code);
 // (rec_1129b 2:52, f010314 -> f010315: 211 -> 235).
 bool statusLift = false;
 
+// The controllers' batteries, left of the clock: the console's controller
+// mark from the local pack (the one HOME shows bottom left) beside the
+// console's battery mark, in player order, for every pad that reports a
+// level (wired XInput pads and unknown generic ones report none). Without the
+// pack the battery mark stands alone: no drawn controller picture.
+// A level falling to 15 % or less brings a notice under the bar for 4 s, once
+// until the pad is above 25 % again (the console warns of a low controller).
+void PadBattery(float cx, float cy, int percent, bool charging);
+std::vector<pads::Pad> PadsNow();
+struct LowPad {
+    std::map<std::string, bool> warned;
+    double at = -100;
+} lowPad;
+constexpr int kPadLow = 15;
+
+void DrawStatusPads(float right, float cy) {
+    std::vector<pads::Pad> shown;
+    for (const auto& p : PadsNow()) {
+        if (p.kind == pads::Kind::Keyboard || p.battery < 0 || shown.size() >= 4) continue;
+        pads::Pad q = p;
+        if (q.battery2 >= 0) q.battery = (std::min)(q.battery, q.battery2); // a pair: the weaker half
+        shown.push_back(q);
+        bool& warned = lowPad.warned[q.id];
+        if (q.battery <= kPadLow && !q.charging && !warned) warned = true, lowPad.at = now;
+        else if (q.battery > 25 || q.charging) warned = false;
+    }
+    if (shown.empty()) return;
+    Img* mark = PackIcon(cfg.dark ? L"pad_d" : L"pad_l");
+    const float markW = mark ? 28.9f : 0, battW = 29, gap = 12;
+    const float each = (mark ? markW + 3 : 0) + battW;
+    float x = right - shown.size() * (each + gap);
+    for (const auto& p : shown) {
+        if (mark) Image(*mark, x, cy - 11.5f, markW, 23);
+        const float bx = x + (mark ? markW + 3 : 0) + battW / 2;
+        PushScale(0.8f, bx, cy);
+        PadBattery(bx, cy, p.battery, p.charging);
+        PopTransform();
+        x += each + gap;
+    }
+}
+
+// The low-battery notice, top right under the bar (as the capture notice: a
+// dialog's ground and corner, its one-pixel rule, a dialog's small print).
+void DrawPadLowNotice() {
+    const float t = static_cast<float>(now - lowPad.at);
+    if (t < 0 || t >= 4) return;
+    Touch();
+    Theme T = Th();
+    const float a = t > 3.7f ? (4 - t) / 0.3f : 1.0f; // there at once, fading at the end
+    const std::wstring msg = lang::Tr(L"El mando tiene poca batería.");
+    const float h = 44, w = 62 + TextWidth(msg, 17.7f) + 20, x = 1232 - w, y = 104;
+    PushLayer(a);
+    RRect(x, y, w, h, 11.0f, T.dialog);
+    RRectStroke(x + Px(0.5f), y + Px(0.5f), w - Px(1), h - Px(1), 11.0f, T.line, Px(1));
+    PushScale(0.8f, x + 30, y + h / 2);
+    PadBattery(x + 30, y + h / 2, 5, false);
+    PopTransform();
+    Text(msg, x + 56, y, w - 56, h, 17.7f, T.text);
+    PopLayer();
+}
+
 void DrawStatus() {
     Theme T = Th();
     if (statusLift) T.text = rgb(0xEBE9EA);
@@ -2262,12 +2323,14 @@ void DrawStatus() {
             DrawPackNumeral(L':', 1015.33f, 9.33f);
             DrawPackNumeral(tb[3], cell[2]);
             DrawPackNumeral(tb[4], cell[3]);
+            DrawStatusPads(Px(1466) - 14, 76);
         } else {
             float sw = suffix.empty() ? 0 : TextWidth(suffix, 15, 600) + 5;
             float tw = TextSpacedWidth(tb, size, gap);
             float right = 1052;
             if (!suffix.empty()) Text(suffix, periodFirst ? right - tw - sw : right - sw + 5, 64, sw, 30, 15, T.text, Left, 600);
             TextSpaced(tb, periodFirst ? right - tw : right - sw - tw, 56, tw + 40, 40, size, T.text, gap);
+            DrawStatusPads(right - sw - tw - 14, 76);
         }
         if (Img* wifi = PackIcon(cfg.dark ? L"wifi_d" : L"wifi_l")) {
             Image(*wifi, 1066.67f, 60, 40, 30);
@@ -2306,6 +2369,7 @@ void DrawStatus() {
     float right = 1112;
     if (!suffix.empty()) Text(suffix, periodFirst ? right - tw - sw : right - sw + 5, 50, sw, 30, 15, T.text, Left, 600);
     Text(tb, periodFirst ? right - tw : right - sw - tw, 42, tw + 4, 40, 26, T.text);
+    DrawStatusPads(right - sw - tw - 16, 62);
     float wx = 1148, wy = 73;
     Circle(wx, wy, 2.6f, T.text);
     for (int i = 1; i <= 3; i++) Arc(wx, wy, i * 6.5f, 225, 315, T.text, 2.6f);
@@ -4140,6 +4204,7 @@ void DrawHome(float dt) {
     {
         Shifted corner(SideRoom()); // the clock keeps to the screen's right edge
         DrawStatus();
+        DrawPadLowNotice();
     }
 
     // Games
@@ -16576,6 +16641,13 @@ std::vector<pads::Pad> PadsNow() {
     // The other front ends read pads their own way and only say which slots are in use.
     std::vector<bool> slots = ConnectedPads();
     for (int i = 0; i < 4 && i < static_cast<int>(slots.size()); i++) pads::SetXInput(i, slots[i], 0, 0, 0);
+    // (Asked once a second at most: SDL's level changes slowly.)
+    static double battAt = -10;
+    if (now - battAt > 1) {
+        battAt = now;
+        std::vector<int> batt = PadBatteries();
+        for (int i = 0; i < 4 && i < static_cast<int>(batt.size()); i++) pads::SetXInputBattery(i, batt[i]);
+    }
 #endif
     return pads::List();
 }
@@ -23142,6 +23214,16 @@ void DebugGoto(const std::wstring& name) {
     if (name.rfind(L"reload::", 0) == 0) {
         PcReload();
         DebugGoto(name.substr(8));
+        return;
+    }
+    // "fakepads:<spec>::<state>": made-up pads (pads::DebugFake, '+' for a
+    // space: "pro:12+xbox:65") under any test state; e.g. their batteries on HOME.
+    if (name.rfind(L"fakepads:", 0) == 0) {
+        const size_t end = name.find(L"::");
+        std::string spec;
+        for (size_t i = 9; i < (end == std::wstring::npos ? name.size() : end); i++) spec += name[i] == L'+' ? ' ' : static_cast<char>(name[i]);
+        pads::DebugFake(spec);
+        DebugGoto(end == std::wstring::npos ? std::wstring(L"home") : name.substr(end + 2));
         return;
     }
     if (name.rfind(L"showfolder:", 0) == 0) { // "showfolder:<path>": ShowFolder on it (tools/folders_news_test.sh)
