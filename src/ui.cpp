@@ -11730,12 +11730,17 @@ struct QuickPanel {
     bool open = false;
     double closeAt = -1; // B / HOME: the panel fades from this frame on
     double openAt = 0;
+    int sel = 0;          // the focused row: QuickRows()
+    int volume = -1;      // the system's master volume (0..100; -1: none), read as the panel opens
+    double volumeAt = -100;
 } quickPanel;
 
 void OpenQuick() {
     quickPanel.open = true;
     quickPanel.closeAt = -1;
     quickPanel.openAt = now;
+    quickPanel.sel = 0;
+    quickPanel.volumeAt = -100; // read again
     PlaySfx(Sfx::Dialog);
 }
 
@@ -11748,6 +11753,7 @@ void OpenQuick() {
 // (B, HOME, a click beside it) gives the game the screen back.
 struct QuickGame {
     bool on = false;
+    bool live = false; // the game goes on behind, its picture live: the panel is drawn over it (DrawOverGame)
     Img still; // the game's picture as the hold came (empty: black)
 } quickGame;
 
@@ -11757,11 +11763,12 @@ bool QuickGameWanted() {
     return S2() && Cos("accessibility.remap_quick", "off") != "on";
 }
 
-void QuickGameOpen(const std::wstring& still) {
+void QuickGameOpen(const std::wstring& still, bool live) {
     quickGame.still.reset();
     quickGame.still = Img();
     quickGame.still.path = still;
     quickGame.on = true;
+    quickGame.live = live;
     dlg.open = false;
     entry.open = false;
     OpenQuick();
@@ -11772,6 +11779,7 @@ void QuickGameOpen(const std::wstring& still) {
 static void QuickGameDone(bool resume) {
     if (!quickGame.on) return;
     quickGame.on = false;
+    quickGame.live = false;
     quickGame.still.reset();
     quickGame.still = Img();
     if (resume) ResumeGameQuiet();
@@ -19827,6 +19835,77 @@ void CloseDialog(int result) {
 // The two rows' wording is 1.16 times the note's (258 px for "Modo de espera").
 constexpr float kQuickRowSize = kDlgMainSize * 1.16f;
 bool QuickButton(Btn b);
+
+// The panel's rows the cursor goes to: 0 "Modo de espera", then the volume and
+// the screen's brightness, each only where this PC has it (issue #31: the
+// second console's panel has both sliders under its first row).
+enum QuickRow { kQuickSleep, kQuickVolume, kQuickBright };
+int quickVolumeStandIn = 50; // (offscreen runs: the system's volume is never touched)
+int QuickVolume() {
+    if (pcTest) return quickVolumeStandIn;
+    if (now - quickPanel.volumeAt > 1) { // (changed by the keyboard's keys meanwhile, say)
+        quickPanel.volume = pcsys::SpeakerVolume();
+        quickPanel.volumeAt = now;
+    }
+    return quickPanel.volume;
+}
+std::vector<int> QuickRows() {
+    std::vector<int> r = {kQuickSleep};
+    int pct = 0;
+    if (QuickVolume() >= 0) r.push_back(kQuickVolume);
+    if (PcBrightness(pct)) r.push_back(kQuickBright);
+    return r;
+}
+// Volume or brightness to `to` (0..100). False when it stayed.
+bool QuickSet(int row, int to) {
+    to = (std::max)(0, (std::min)(100, to));
+    if (row == kQuickVolume) {
+        const int was = QuickVolume();
+        if (was < 0 || to == was) return false;
+        if (pcTest) quickVolumeStandIn = to;
+        else if (!pcsys::SetSpeakerVolume(to)) return false;
+        quickPanel.volume = to;
+        quickPanel.volumeAt = now;
+        return true;
+    }
+    int was = 0;
+    if (row != kQuickBright || !PcBrightness(was) || to == was) return false;
+    if (!pchost::BrightnessSet(to)) {
+        pcBright.known = false; // the monitor stopped answering: ask again
+        return false;
+    }
+    pcBright.pct = to;
+    return true;
+}
+// A slider of the panel: its picture, the bar from x0 to x1 on row cy, the level.
+void QuickSlider(int row, float x0, float x1, float cy, int pct, bool live) {
+    const Color ink = rgb(0xEBE9EA);
+    if (row == kQuickVolume) {
+        SliderIcon(1, x0, cy, ink);
+    } else { // the sun
+        const float cx = x0 + 10;
+        Circle(cx, cy, 5.5f, ink);
+        for (int i = 0; i < 8; i++) {
+            const float a = i * 3.14159265f / 4;
+            Line(cx + cosf(a) * 8.5f, cy + sinf(a) * 8.5f, cx + cosf(a) * 12, cy + sinf(a) * 12, ink, 2);
+        }
+    }
+    const float bx = x0 + Px(60), bw = x1 - bx, k = pct / 100.0f;
+    RRect(bx, cy - Px(3), bw, Px(6), Px(3), rgb(0x5A595B));
+    RRect(bx, cy - Px(3), bw * k, Px(6), Px(3), rgb(0x00C3E3));
+    Circle(bx + bw * k, cy, Px(14), rgb(0xFFFFFF));
+    if (live) {
+        // Mouse / touch: a click on the bar puts the level there.
+        AddHit(bx - Px(14), cy - Px(30), bw + Px(28), Px(60), [row, bx, bw] {
+            const int to = static_cast<int>(std::lround((mouseX - bx) / bw * 100));
+            const std::vector<int> rows = QuickRows();
+            for (size_t i = 0; i < rows.size(); i++)
+                if (rows[i] == row) quickPanel.sel = static_cast<int>(i);
+            if (QuickSet(row, to)) PlaySfx(Sfx::Move);
+        });
+    }
+}
+
 void DrawQuick() {
     if (!quickPanel.open) return;
     float left = 1;
@@ -19858,14 +19937,22 @@ void DrawQuick() {
     }
     const float cx = X(1225), cy = Px(184), cw = Px(633), ch = Px(109);
     Rect(cx, cy, cw, ch, rgb(0x000000));
-    if (quickPanel.closeAt < 0) {
+    const bool live = quickPanel.closeAt < 0;
+    if (live) {
         // Mouse / touch: the row goes to sleep, anywhere else closes the panel.
         AddHit(ScreenL(), 0, ScreenR() - ScreenL(), H, [] { QuickButton(Btn::B); });
-        AddHit(cx, cy, cw, ch, [] { QuickButton(Btn::A); });
+        AddHit(cx, cy, cw, ch, [] {
+            quickPanel.sel = 0;
+            QuickButton(Btn::A);
+        });
     }
+    const std::vector<int> rows = QuickRows();
+    if (quickPanel.sel >= static_cast<int>(rows.size())) quickPanel.sel = 0;
+    const int focus = rows[quickPanel.sel];
+    const bool cursorShown = FramesSince(quickPanel.openAt) >= 0.5f && live;
     SysIcon(6, X(1287), Px(237.5f), rgb(0xEBE9EA));
     CapText(lang::Tr(L"Modo de espera"), X(1346), Px(239), Px(500), kQuickRowSize, rgb(0xEBE9EA));
-    if (FramesSince(quickPanel.openAt) >= 0.5f && quickPanel.closeAt < 0) Cursor(cx - Px(3), cy - Px(3), cw + Px(6), ch + Px(6), 6.0f);
+    if (cursorShown && focus == kQuickSleep) Cursor(cx - Px(3), cy - Px(3), cw + Px(6), ch + Px(6), 6.0f);
     CapText(lang::Tr(L"Modo avión"), X(1260), Px(343), Px(400), kQuickRowSize, rgb(0x7C7A7C));
     DrawSwitch(X(1824), Px(344), false, 0.5f);
     HRule(X(1236), X(1848), Px(396), rgb(0x8F8E91));
@@ -19876,6 +19963,19 @@ void DrawQuick() {
         CapText(l, X(1257), mid, Px(600), kDlgMainSize, rgb(0xA7A5A8));
         mid += Px(41);
     }
+    // The sliders, one row each under a rule (in the order the console has them).
+    float ry = mid + Px(14);
+    for (int row : rows) {
+        if (row == kQuickSleep) continue;
+        HRule(X(1236), X(1848), ry, rgb(0x8F8E91));
+        const float rowTop = ry + Px(16), rowH = Px(96), rcy = rowTop + rowH / 2;
+        int pct = 0;
+        if (row == kQuickVolume) pct = QuickVolume();
+        else PcBrightness(pct);
+        QuickSlider(row, X(1262), X(1823), rcy, pct, live);
+        if (cursorShown && focus == row) Cursor(cx - Px(3), rowTop - Px(3), cw + Px(6), rowH + Px(6), 6.0f);
+        ry = rowTop + rowH + Px(16);
+    }
     PopLayer();
 }
 
@@ -19883,12 +19983,38 @@ void DrawQuick() {
 bool QuickButton(Btn b) {
     if (!quickPanel.open) return false;
     if (quickPanel.closeAt >= 0) return true;
+    const std::vector<int> rows = QuickRows();
+    if (quickPanel.sel >= static_cast<int>(rows.size())) quickPanel.sel = 0;
+    const int focus = rows[quickPanel.sel];
+    if (b == Btn::Up || b == Btn::Down) {
+        const int to = quickPanel.sel + (b == Btn::Down ? 1 : -1);
+        if (to < 0 || to >= static_cast<int>(rows.size())) {
+            PlaySfx(Sfx::Bump);
+        } else {
+            quickPanel.sel = to;
+            PlaySfx(Sfx::Move);
+        }
+        return true;
+    }
+    if (b == Btn::Left || b == Btn::Right) {
+        if (focus != kQuickSleep) {
+            int pct = 0;
+            if (focus == kQuickVolume) pct = QuickVolume();
+            else PcBrightness(pct);
+            PlaySfx(QuickSet(focus, pct + (b == Btn::Right ? 5 : -5)) ? Sfx::Move : Sfx::Bump);
+        }
+        return true;
+    }
+    if (b == Btn::A && focus != kQuickSleep) return true;
     if (b == Btn::A) {
         quickPanel.open = false;
         if (quickGame.on) {
             // Asleep from over the game: the game stays suspended behind HOME,
-            // which is what waking shows (the menu's window is up already).
+            // which is what waking shows. (Over the live game the menu's window
+            // takes the screen first, and the game is paused, as for HOME.)
+            const bool live = quickGame.live;
             QuickGameDone(false);
+            if (live) QuickOverGameToMenu();
             OnHomePressed();
         }
         PlaySfx(Sfx::Sleep);
@@ -22550,6 +22676,7 @@ void Draw(double t, float dt) {
     if (!viewFullFor.empty() && std::find(stack.begin(), stack.end(), Scr::Viewer) == stack.end()) ViewerRelease();
     if (quickGame.on) {
         // Over the game: its picture alone under the panel, to the screen's edges.
+        // (Live, the game's own picture lies over this window: nothing of ours shows.)
         FullRect(0, H, rgb(0x000000));
         if (!quickGame.still.empty()) Image(quickGame.still, ScreenL(), 0, ScreenR() - ScreenL(), H);
     } else {
@@ -22571,7 +22698,13 @@ void Draw(double t, float dt) {
         hits.clear(); // a dialog blocks everything under it
         DrawDialog(dt);
     }
-    DrawQuick();
+    if (quickGame.on && quickGame.live && quickPanel.open) {
+        // The panel goes into a window of its own over the game's live picture.
+        const float left = ScreenR() - (1920 - 1196) / 1.5f - Px(4);
+        DrawOverGame(left, 0, ScreenR() - left, H, DrawQuick);
+    } else {
+        DrawQuick();
+    }
     if (entry.open) {
         hits.clear();
         DrawEntry();
@@ -22698,6 +22831,12 @@ std::string DebugState() {
          " opt=" + std::to_string(options.cat) + "," + std::to_string(options.row) + "," + (options.over >= 0 ? "1" : "0");
     // "Configurar los mandos": the list (0) or a pad's page (1), and the row waiting for a press (-1 none).
     s += " padmap=" + std::to_string(padMapUi.step) + "," + std::to_string(padMapUi.capture);
+    // The quick settings: open, over the live game, the focused row (QuickRow), the volume and the brightness.
+    int bright = -1;
+    if (quickPanel.open && !PcBrightness(bright)) bright = -1;
+    s += " quick=" + std::string(quickPanel.open ? "1" : "0") + "," + (quickGame.live ? "1" : "0") + "," +
+         std::to_string(quickPanel.open ? QuickRows()[quickPanel.sel < static_cast<int>(QuickRows().size()) ? quickPanel.sel : 0] : -1) +
+         "," + std::to_string(quickPanel.open ? QuickVolume() : -1) + "," + std::to_string(bright);
     return s;
 }
 
@@ -22728,8 +22867,11 @@ void SwitchFrame() {
 bool QuickOverGameWanted() {
     return QuickGameWanted();
 }
-void OpenQuickOverGame(const std::wstring& still) {
-    QuickGameOpen(still);
+void OpenQuickOverGame(const std::wstring& still, bool live) {
+    QuickGameOpen(still, live);
+}
+bool QuickOverGameLive() {
+    return quickGame.on && quickGame.live;
 }
 bool QuickOverGameOn() {
     return quickGame.on;

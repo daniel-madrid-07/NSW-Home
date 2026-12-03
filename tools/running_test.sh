@@ -159,6 +159,31 @@ fi
 run s${style}_qshort 420 "RIGHT@10,A@40,GHOME:1@300,GHOME:0@310,STATE@400"
 q=$(state s${style}_qshort 1)
 expect "short press: HOME" "$(field "$q" screen)/$(field "$q" depth)/$(grep -ac "quick settings over the game$" "$T/s${style}_qshort.log")" "$(field "$s0" screen)/1/0"
+if [ $style = 2 ]; then
+echo " 8. the quick settings over the live game (issue #31): the game goes on, the panel in a window of its own, the volume slider"
+seed $style
+# (NSWHOME_QUICK_LIVE=1: the hold takes the live way as over the game viewer; the panel's window
+# picture is written to quick_layer.png. The system volume is never touched: a stand-in at 50.)
+rm -f "$T/data/quick_layer.png"
+NSWHOME_QUICK_LIVE=1 run s${style}_qlive 470 "RIGHT@10,A@40,STATE@290,GHOME:1@300,GHOME:1@370,STATE@380,DOWN@390,RIGHT@400,RIGHT@410,STATE@420,LEFT@430,STATE@440"
+g=$(state s${style}_qlive 1); h=$(state s${style}_qlive 2); u=$(state s${style}_qlive 3); d=$(state s${style}_qlive 4)
+expect "held: the panel over the live game, on its first row, HOME not shown" "$(field "$h" screen)/$(field "$h" quick | cut -d, -f1-4)/$(grep -ac "quick settings: the game goes on behind them" "$T/s${style}_qlive.log")" "$(field "$g" screen)/1,1,0,50/1"
+expect "down, right twice: the volume row, 60" "$(field "$u" quick | cut -d, -f3-4)" "1,60"
+expect "left: 55" "$(field "$d" quick | cut -d, -f3-4)" "1,55"
+expect "the panel's own picture: as tall as the screen, the panel's width, dark and opaque with light writing" "$(python - "$(W "$T/data/quick_layer.png")" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGBA"); w, h = im.size
+px = list(im.getdata())
+opaque = sum(1 for p in px if p[3] >= 200) / len(px)
+light = sum(1 for p in px if p[3] >= 200 and min(p[:3]) > 200)
+print("%d,%s,%s,%s" % (h, 700 <= w <= 760, opaque > 0.9, light > 500))
+PY
+)" "1080,True,True,True"
+NSWHOME_QUICK_LIVE=1 run s${style}_qliveb 520 "RIGHT@10,A@40,STATE@290,GHOME:1@300,GHOME:1@370,B@400,STATE@500"
+g=$(state s${style}_qliveb 1); e=$(state s${style}_qliveb 2)
+expect "B: back to the game, the panel gone" "$(field "$e" screen)/$(field "$e" quick | cut -d, -f1-2)/$(grep -ac "resume (quick settings closed)" "$T/s${style}_qliveb.log")" "$(field "$g" screen)/0,0/1"
+fi
 done
 echo "pictures in $T/shots"
 echo "$fails failure(s)"

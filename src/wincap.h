@@ -34,6 +34,10 @@ bool SaveJpeg(const Picture& p, const std::wstring& file);
 void ShowNotice(const uint8_t* premulBgra, int w, int h, int x, int y, int ms);
 // Removes the notice at once (before reading the screen).
 void HideNotice();
+// A picture (premultiplied BGRA, top row first) at x, y on the screen in a layered window
+// owned by `owner`, just over it; shown again with each call, until HideLayer (issue #31).
+bool ShowLayer(HWND owner, const uint8_t* premulBgra, int w, int h, int x, int y);
+void HideLayer();
 // The notice window while it is up, else nullptr.
 HWND NoticeWindow();
 

@@ -519,6 +519,13 @@ void ResumeGame();
 // The same after the quick settings over the game (issue #31): the menu was never
 // shown, so it has no going of its own to draw; the game's picture comes straight back.
 void ResumeGameQuiet();
+// The quick settings over the live game (issue #31): `draw` (layout units) is drawn for
+// the layout rectangle x, y, w, h into a window of its own just over the menu's window,
+// over the game's live picture, this frame. Elsewhere (other systems) simply drawn.
+void DrawOverGame(float x, float y, float w, float h, void (*draw)());
+// The panel over the live game went to the menu (sleep): the menu takes the screen as
+// for HOME, the game paused.
+void QuickOverGameToMenu();
 // The emulator is starting behind the launch screen and is not shown yet.
 bool LaunchCovering();
 // The running emulator's picture is drawn in our window (the game viewer).
@@ -638,8 +645,11 @@ void OnHomePressed();
 // whether a HOME hold in a game brings it (the second style), opening it over a still
 // of the game's picture (a file; empty: black), and whether it is up.
 bool QuickOverGameWanted();
-void OpenQuickOverGame(const std::wstring& still);
+// `live`: the game goes on behind the panel, its live picture in the menu's window, and
+// the panel is drawn through DrawOverGame (not over the still, which is then unused).
+void OpenQuickOverGame(const std::wstring& still, bool live = false);
 bool QuickOverGameOn();
+bool QuickOverGameLive();
 // Tests (--shotseq QUICK): the panel as a HOME hold on HOME brings it.
 void DebugQuick();
 

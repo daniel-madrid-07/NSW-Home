@@ -58,6 +58,11 @@ Audio ReadAudio();
 bool MicVolume(float& level);
 bool SetMicVolume(float level);
 
+// The quick settings' volume slider (issue #31): the default playback device's
+// master volume, 0..100 (-1: none).
+int SpeakerVolume();
+bool SetSpeakerVolume(int level);
+
 // A level meter on the default recording device. Opens the microphone, which
 // the system shows to the user, so: only on request, and stopped when the
 // page closes. Nothing is kept: what arrives is thrown away unread, and the

@@ -408,6 +408,35 @@ bool SetMicVolume(float level) {
     return MicEndpoint(&v) && SUCCEEDED(v->SetMasterVolumeLevelScalar(level, nullptr));
 }
 
+// ---- the quick settings' volume (issue #31) ----------------------------------
+
+namespace {
+bool SpeakerEndpoint(IAudioEndpointVolume** out) {
+    NeedCom();
+    Com<IMMDeviceEnumerator> en;
+    Com<IMMDevice> dev;
+    if (!Enumerator(&en) || !DefaultDevice(en.p, eRender, &dev)) return false;
+    return SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(out)));
+}
+
+} // namespace
+
+int SpeakerVolume() {
+    Com<IAudioEndpointVolume> v;
+    float level = 0;
+    if (!SpeakerEndpoint(&v) || FAILED(v->GetMasterVolumeLevelScalar(&level))) return -1;
+    return static_cast<int>(std::lround(level * 100));
+}
+
+bool SetSpeakerVolume(int level) {
+    level = level < 0 ? 0 : level > 100 ? 100 : level;
+    Com<IAudioEndpointVolume> v;
+    if (!SpeakerEndpoint(&v)) return false;
+    if (level > 0) v->SetMute(FALSE, nullptr);
+    return SUCCEEDED(v->SetMasterVolumeLevelScalar(level / 100.0f, nullptr));
+}
+
+
 namespace {
 struct Meter {
     IAudioClient* client = nullptr;
@@ -773,6 +802,12 @@ bool MicVolume(float&) {
     return false;
 }
 bool SetMicVolume(float) {
+    return false;
+}
+int SpeakerVolume() {
+    return -1;
+}
+bool SetSpeakerVolume(int) {
     return false;
 }
 bool MicMeterStart() {

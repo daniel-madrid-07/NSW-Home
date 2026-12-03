@@ -116,6 +116,7 @@ bool Init() {
 }
 
 void Shutdown() {
+    LayerRelease(); // (before the factories go)
     formats.clear();
     SetTextEmbolden(0.0f);
     ReleaseTextResources();
@@ -340,6 +341,83 @@ bool Snapshot(UINT w, UINT h, float unitPx, void (*draw)(), std::vector<uint8_t>
     return ok && SUCCEEDED(bitmap->CopyPixels(nullptr, w * 4, static_cast<UINT>(premulBgra.size()), premulBgra.data()));
 }
 
+// Layer (the quick settings over the running game, issue #31): a picture kept
+// from one frame to the next, and the pictures decoded for it (an Img's bitmap
+// belongs to the window's target and cannot be drawn on another one).
+static ComPtr<IWICBitmap> layerBitmap;
+static ComPtr<ID2D1RenderTarget> layerTarget;
+static ComPtr<ID2D1SolidColorBrush> layerPaint;
+static std::map<std::wstring, ComPtr<ID2D1Bitmap>> layerPics;
+static bool layerOn = false; // drawing into the layer now
+static void Decode(Img& img);
+
+static ID2D1Bitmap* LayerPicture(const Img& img) {
+    std::wstring key = img.path;
+    if (key.empty()) {
+        wchar_t m[48];
+        swprintf_s(m, L"mem:%p:%zu", static_cast<const void*>(img.mem.data()), img.mem.size());
+        key = m;
+    }
+    key += L"|" + std::to_wstring(img.maxSize) + L"|" + std::to_wstring(img.fitW) + L"x" + std::to_wstring(img.fitH);
+    auto it = layerPics.find(key);
+    if (it != layerPics.end()) return it->second.Get();
+    Img tmp;
+    tmp.path = img.path;
+    tmp.mem = img.mem;
+    tmp.maxSize = img.maxSize;
+    tmp.fitW = img.fitW;
+    tmp.fitH = img.fitH;
+    tmp.jpegOnly = img.jpegOnly;
+    Decode(tmp); // (on rt, the layer's target now)
+    ComPtr<ID2D1Bitmap> b;
+    b.Attach(tmp.bmp);
+    tmp.bmp = nullptr;
+    layerPics[key] = b; // (a failure too: not tried again every frame)
+    return b.Get();
+}
+
+bool Layer(UINT w, UINT h, float unitPx, float ox, float oy, void (*draw)(), std::vector<uint8_t>& premulBgra) {
+    if (!w || !h) return false;
+    UINT cw = 0, ch = 0;
+    if (!layerBitmap || FAILED(layerBitmap->GetSize(&cw, &ch)) || cw != w || ch != h) {
+        LayerRelease();
+        D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        if (FAILED(wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &layerBitmap)) ||
+            FAILED(d2d->CreateWicBitmapRenderTarget(layerBitmap.Get(), props, &layerTarget)) ||
+            FAILED(layerTarget->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &layerPaint))) {
+            LayerRelease();
+            return false;
+        }
+    }
+    std::swap(rt, layerTarget);
+    std::swap(brush, layerPaint);
+    const D2D1_MATRIX_3X2_F savedBase = base;
+    const std::vector<D2D1_MATRIX_3X2_F> savedStack = xformStack;
+    base = D2D1::Matrix3x2F::Translation(-ox, -oy) * D2D1::Matrix3x2F::Scale(unitPx, unitPx);
+    xformStack.clear();
+    layerOn = true;
+    rt->BeginDraw();
+    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    rt->SetTransform(base);
+    draw();
+    const bool ok = SUCCEEDED(rt->EndDraw());
+    layerOn = false;
+    std::swap(rt, layerTarget);
+    std::swap(brush, layerPaint);
+    base = savedBase;
+    xformStack = savedStack;
+    premulBgra.resize(static_cast<size_t>(w) * h * 4);
+    return ok && SUCCEEDED(layerBitmap->CopyPixels(nullptr, w * 4, static_cast<UINT>(premulBgra.size()), premulBgra.data()));
+}
+
+void LayerRelease() {
+    layerPics.clear();
+    layerPaint.Reset();
+    layerTarget.Reset();
+    layerBitmap.Reset();
+}
+
 static bool SaveBitmap(IWICBitmap* bitmap, const std::wstring& file, REFGUID container);
 
 bool SaveOffscreenPng(const std::wstring& file) {
@@ -376,6 +454,11 @@ void ToDesign(int px, int py, float& x, float& y) {
         x = (x - W / 2) / viewZoom + viewX;
         y = (y - H / 2) / viewZoom + viewY;
     }
+}
+
+void ToPixels(float x, float y, float& px, float& py) {
+    px = offX + x * scale;
+    py = offY + y * scale;
 }
 
 float PixelsPerUnit() {
@@ -996,6 +1079,24 @@ static void Decode(Img& img) {
 
 void Image(Img& img, float x, float y, float w, float h, float opacity, int shape, float radius) {
     if (img.empty()) return;
+    if (layerOn) {
+        // Drawn into the layer: its own bitmap of the picture, lent to img for this call.
+        ID2D1Bitmap* b = LayerPicture(img);
+        if (!b) return;
+        ID2D1Bitmap* own = img.bmp;
+        const uint32_t gen = img.generation;
+        const bool failed = img.failed;
+        img.bmp = b;
+        img.generation = generation;
+        img.failed = false;
+        layerOn = false; // (once: the body below sees an ordinary picture)
+        Image(img, x, y, w, h, opacity, shape, radius);
+        layerOn = true;
+        img.bmp = own;
+        img.generation = gen;
+        img.failed = failed;
+        return;
+    }
     if (img.generation != generation) {
         img.reset();
         img.generation = generation;
@@ -1046,6 +1147,14 @@ void Image(Img& img, float x, float y, float w, float h, float opacity, int shap
 
 bool ImageSize(Img& img, float& w, float& h) {
     if (img.empty()) return false;
+    if (layerOn) {
+        ID2D1Bitmap* b = LayerPicture(img);
+        if (!b) return false;
+        const D2D1_SIZE_F sz = b->GetSize();
+        w = sz.width;
+        h = sz.height;
+        return true;
+    }
     if (img.generation != generation) {
         img.reset();
         img.generation = generation;
