@@ -14799,7 +14799,7 @@ void PcOptions() {
                         break;
                     }
                 SaveConfig();
-            }, LangText(L"Se aplicará en el próximo inicio. NSW-Home se oculta mientras juegas; usa el atajo de teclado para volver."));
+            }, LangText(L"Se aplicará en el próximo inicio. NSW-Home se oculta mientras juegas; pulsa HOME para volver."));
             rows.push_back(std::move(native));
             Row suspend = TogRow(LangText(L"Suspender el juego al abrir HOME"), game->suspend, [id] {
                 for (PcGame& saved : cfg.pcGames)
