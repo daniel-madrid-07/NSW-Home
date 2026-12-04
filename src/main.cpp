@@ -9,6 +9,7 @@
 #include "fwsound.h"
 #include "gameart.h"
 #include "mixqueue.h"
+#include "pads_dinput.h"
 #include "wincap.h"
 #include "ryucfg.h"
 #include "update.h"
@@ -3692,6 +3693,18 @@ void PollPads() {
         if (abs(st.Gamepad.sThumbRY) > abs(static_cast<int>(ry * 32767))) ry = st.Gamepad.sThumbRY / 32767.0f;
     }
 
+    bool dinputChordPressed = false;
+    if (cfg.homePadButtons) {
+        for (const padsdinput::Sample& sample : padsdinput::Poll()) {
+            if (sample.pressed) Log(L"DirectInput background buttons: held=0x%04x pressed=0x%04x", sample.buttons, sample.pressed);
+            if ((sample.buttons & cfg.homePadButtons) == cfg.homePadButtons &&
+                (sample.pressed & cfg.homePadButtons)) {
+                dinputChordPressed = true;
+                break;
+            }
+        }
+    }
+
     // The pads NSW-Home reads itself (pads.h) join in here, as one more
     // XInput-style word in which a pad that XInput also shows acts once.
     const pads::Menu merged = pads::Poll(cfg.swapAB);
@@ -3771,7 +3784,7 @@ void PollPads() {
         const bool keyboardShortcutPressed =
             keyboardChordHeld && keyboardChordPressed &&
             std::find(cfg.homeKeyboardKeys.begin(), cfg.homeKeyboardKeys.end(), VK_HOME) == cfg.homeKeyboardKeys.end();
-        if (!guidePressed && (padChordPressed || keyboardShortcutPressed)) GameHomeShort();
+        if (!guidePressed && (padChordPressed || dinputChordPressed || keyboardShortcutPressed)) GameHomeShort();
         GameHomeStep(false, (GetAsyncKeyState(VK_HOME) & 0x8000) != 0, NowMs(), true);
         return;
     }
@@ -5845,6 +5858,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     MixLoadClips();
     MixWarm();
     InitXInput();
+    const size_t dinputCount = padsdinput::Start(hwnd);
+    Log(L"DirectInput background reader: %llu controller(s)", static_cast<unsigned long long>(dinputCount));
     pads::Start();
     ui::Init();
     if (!noSetup) ui::FirstStart();
@@ -5949,6 +5964,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!runningId.empty()) PlayEnd(CurUser().id, runningId, (GetTickCount64() - gameStart) / 1000);
     }
     pads::Stop();
+    padsdinput::Stop();
     MixStop();
     if (taskbar) taskbar->Release();
     web::Close();
